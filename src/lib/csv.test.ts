@@ -1,0 +1,55 @@
+import { describe, expect, it } from 'vitest';
+import { detectColumns, normalizeCsvRows, parseCsv, parseMoney } from './csv';
+
+describe('parseCsv', () => {
+  it('parses quoted commas and skips empty rows', () => {
+    const parsed = parseCsv('Date,Description,Amount\n\n2026-01-01,"ACME, Inc",100\n');
+
+    expect(parsed.headers).toEqual(['Date', 'Description', 'Amount']);
+    expect(parsed.rows).toHaveLength(1);
+    expect(parsed.rows[0].Description).toBe('ACME, Inc');
+  });
+});
+
+describe('normalizeCsvRows', () => {
+  it('normalizes signed amount CSV rows', () => {
+    const parsed = parseCsv(
+      'Date,Description,Amount\n2026-01-01,Consulting,1200.50\n2026-01-02,Software,-20.25',
+    );
+    const preview = normalizeCsvRows(parsed, detectColumns(parsed.headers));
+
+    expect(preview.issues).toEqual([]);
+    expect(preview.rows.map((row) => row.amount)).toEqual([1200.5, -20.25]);
+  });
+
+  it('normalizes separate debit and credit CSV rows', () => {
+    const parsed = parseCsv(
+      'Posted Date,Payee,Debit,Credit\n01/01/2026,Software,20.25,\n01/02/2026,Client,,1200.50',
+    );
+    const preview = normalizeCsvRows(parsed, detectColumns(parsed.headers));
+
+    expect(preview.issues).toEqual([]);
+    expect(preview.rows.map((row) => row.amount)).toEqual([-20.25, 1200.5]);
+  });
+
+  it('reports invalid dates and blank descriptions', () => {
+    const parsed = parseCsv(
+      'Date,Description,Amount\n2026-99-01,Consulting,100\n2026-01-02,,25',
+    );
+    const preview = normalizeCsvRows(parsed, detectColumns(parsed.headers));
+
+    expect(preview.rows).toHaveLength(0);
+    expect(preview.issues).toEqual([
+      { sourceRow: 2, message: 'Invalid or missing date' },
+      { sourceRow: 3, message: 'Missing description' },
+    ]);
+  });
+});
+
+describe('parseMoney', () => {
+  it('parses currency, commas, and accounting negatives', () => {
+    expect(parseMoney('$1,234.56')).toBe(1234.56);
+    expect(parseMoney('($25.10)')).toBe(-25.1);
+    expect(parseMoney('not money')).toBeUndefined();
+  });
+});
