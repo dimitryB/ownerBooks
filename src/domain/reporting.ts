@@ -9,25 +9,33 @@ import type {
 
 const cents = (value: number) => Math.round(value * 100) / 100;
 
-const yearFromDate = (date: string) => new Date(`${date}T00:00:00`).getFullYear();
+// A fiscal year named `Y` runs from Y/startMonth/1 up to (Y+1)/startMonth/1.
+// When startMonth is 1 (the default), this matches the calendar year.
+export const fiscalYearOf = (date: string, startMonth: number): number => {
+  const parsed = new Date(`${date}T00:00:00`);
+  const month = parsed.getMonth() + 1;
+  const year = parsed.getFullYear();
+  return month >= startMonth ? year : year - 1;
+};
 
-const inSelectedYear = (transaction: Transaction, year: number) =>
-  yearFromDate(transaction.date) === year;
+const inSelectedYear = (
+  transaction: Transaction,
+  year: number,
+  startMonth: number,
+) => fiscalYearOf(transaction.date, startMonth) === year;
 
-const throughYearEnd = (transaction: Transaction, year: number) =>
-  new Date(`${transaction.date}T00:00:00`) <= new Date(`${year}-12-31T23:59:59`);
+const throughYearEnd = (
+  transaction: Transaction,
+  year: number,
+  startMonth: number,
+) => fiscalYearOf(transaction.date, startMonth) <= year;
 
 const amountForAccount = (transaction: Transaction, account: Account) => {
-  if (account.type === 'income') {
-    return transaction.amount;
-  }
-
+  // Expenses are recorded from the bank's perspective (negative amounts hitting
+  // cash) but reported as positive figures on the P&L; every other account type
+  // takes the raw signed amount.
   if (account.type === 'expense') {
     return -transaction.amount;
-  }
-
-  if (account.type === 'asset') {
-    return transaction.amount;
   }
 
   return transaction.amount;
@@ -58,10 +66,11 @@ const rowsFor = (
 export const buildProfitAndLossReport = (
   transactions: Transaction[],
   accounts: Account[],
+  settings: CompanySettings,
   year: number,
 ): ProfitAndLossReport => {
   const selectedYearTransactions = transactions.filter((transaction) =>
-    inSelectedYear(transaction, year),
+    inSelectedYear(transaction, year, settings.taxYearStartMonth),
   );
   const revenue = rowsFor(accounts, selectedYearTransactions, 'income', () => true);
   const expenses = rowsFor(accounts, selectedYearTransactions, 'expense', () => true);
@@ -103,18 +112,14 @@ const addOpeningBalances = (
       }
 
       const existing = rowByAccount.get(account.id);
-      if (existing) {
-        existing.amount = cents(existing.amount + openingBalance);
-      } else {
-        rows.push({
-          accountId: account.id,
-          accountName: account.name,
-          amount: cents(openingBalance),
-        });
-      }
+      rowByAccount.set(account.id, {
+        accountId: account.id,
+        accountName: existing?.accountName ?? account.name,
+        amount: cents((existing?.amount ?? 0) + openingBalance),
+      });
     });
 
-  return rows.filter((row) => row.amount !== 0);
+  return Array.from(rowByAccount.values()).filter((row) => row.amount !== 0);
 };
 
 export const buildBalanceSheetReport = (
@@ -124,24 +129,25 @@ export const buildBalanceSheetReport = (
   year: number,
 ): BalanceSheetReport => {
   const datedTransactions = transactions.filter((transaction) =>
-    throughYearEnd(transaction, year),
+    throughYearEnd(transaction, year, settings.taxYearStartMonth),
   );
   const selectedYearTransactions = transactions.filter((transaction) =>
-    inSelectedYear(transaction, year),
+    inSelectedYear(transaction, year, settings.taxYearStartMonth),
   );
   const bankAccount = accounts.find((account) => account.id === 'bank-cash');
-  const categorizedCashActivity = cents(
-    datedTransactions
-      .filter((transaction) => transaction.accountId)
-      .reduce((sum, transaction) => sum + transaction.amount, 0),
+  // Cash includes uncategorized rows: the money still hit the bank. Any
+  // resulting imbalance shows up in balanceCheck and tells the user there are
+  // rows left to categorize.
+  const cashActivity = cents(
+    datedTransactions.reduce((sum, transaction) => sum + transaction.amount, 0),
   );
   const assets = addOpeningBalances(
-    bankAccount && categorizedCashActivity !== 0
+    bankAccount && cashActivity !== 0
       ? [
           {
             accountId: bankAccount.id,
             accountName: bankAccount.name,
-            amount: categorizedCashActivity,
+            amount: cashActivity,
           },
         ]
       : [],
@@ -161,8 +167,11 @@ export const buildBalanceSheetReport = (
     settings,
     'equity',
   );
-  const profitAndLoss = buildProfitAndLossReport(transactions, accounts, year);
-  const uncategorizedTransactions = selectedYearTransactions.filter(
+  const profitAndLoss = buildProfitAndLossReport(transactions, accounts, settings, year);
+  // Count uncategorized rows across the full dated range, not just the selected
+  // fiscal year. A prior-year uncategorized row still hits cashActivity, so it
+  // would otherwise produce a non-zero balanceCheck without any in-app warning.
+  const uncategorizedTransactions = datedTransactions.filter(
     (transaction) => !transaction.accountId,
   );
 

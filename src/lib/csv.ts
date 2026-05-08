@@ -212,16 +212,33 @@ export const normalizeCsvRows = (
   return { rows, issues };
 };
 
+// 53-bit non-cryptographic hash (cyrb53). Collisions become astronomically
+// unlikely for the volume of transactions a small business produces — the prior
+// 32-bit hash collided in practice on recurring monthly entries.
+const cyrb53 = (input: string): string => {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+
+  for (let index = 0; index < input.length; index += 1) {
+    const char = input.charCodeAt(index);
+    h1 = Math.imul(h1 ^ char, 2654435761);
+    h2 = Math.imul(h2 ^ char, 1597334677);
+  }
+
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+  h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+  h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+
+  const high = (2097151 & h2).toString(16).padStart(6, '0');
+  const low = (h1 >>> 0).toString(16).padStart(8, '0');
+  return high + low;
+};
+
 export const stableTransactionId = (
   filename: string,
   row: NormalizedCsvRow,
 ): string => {
   const text = `${filename}|${row.sourceRow}|${row.date}|${row.description}|${row.amount}`;
-  let hash = 0;
-
-  for (let index = 0; index < text.length; index += 1) {
-    hash = (hash * 31 + text.charCodeAt(index)) >>> 0;
-  }
-
-  return `txn-${hash.toString(16)}`;
+  return `txn-${cyrb53(text)}`;
 };

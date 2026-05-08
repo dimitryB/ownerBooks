@@ -1,4 +1,5 @@
 import type { CompanySettings, ImportBatch, Transaction } from '../domain/types';
+import { stableTransactionId } from './csv';
 
 const DB_NAME = 'local-scorp-books';
 const DB_VERSION = 1;
@@ -44,10 +45,22 @@ const storeRequest = async <T>(
     const transaction = database.transaction(storeName, mode);
     const store = transaction.objectStore(storeName);
     const request = operation(store);
+    let result: T | undefined;
+    let succeeded = false;
 
     request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve(request.result);
-    transaction.oncomplete = () => database.close();
+    request.onsuccess = () => {
+      result = request.result;
+      succeeded = true;
+    };
+    transaction.oncomplete = () => {
+      database.close();
+      if (!succeeded) {
+        reject(new Error('IndexedDB transaction completed without a result.'));
+        return;
+      }
+      resolve(result as T);
+    };
     transaction.onerror = () => {
       database.close();
       reject(transaction.error);
@@ -83,14 +96,70 @@ const transactionRequest = async (
   });
 };
 
-export const loadTransactions = async (): Promise<Transaction[]> => {
-  const transactions = await storeRequest<Transaction[]>(
-    'transactions',
-    'readonly',
-    (store) => store.getAll(),
+// Rewrites transaction IDs that don't match the current `stableTransactionId`
+// hash. Lets us change the hash function without losing dedup on re-import for
+// data that was saved under a previous hash. No-op when every ID already
+// matches the current hash.
+const migrateTransactionIds = async (
+  database: IDBDatabase,
+  transactions: Transaction[],
+): Promise<Transaction[]> => {
+  const stale = transactions.filter(
+    (transaction) =>
+      stableTransactionId(transaction.sourceFile, {
+        sourceRow: transaction.sourceRow,
+        date: transaction.date,
+        description: transaction.description,
+        amount: transaction.amount,
+        raw: transaction.raw,
+      }) !== transaction.id,
   );
 
-  return transactions.sort((a, b) => b.date.localeCompare(a.date));
+  if (stale.length === 0) {
+    return transactions;
+  }
+
+  const rewrites = new Map<string, Transaction>();
+  stale.forEach((transaction) => {
+    const id = stableTransactionId(transaction.sourceFile, {
+      sourceRow: transaction.sourceRow,
+      date: transaction.date,
+      description: transaction.description,
+      amount: transaction.amount,
+      raw: transaction.raw,
+    });
+    rewrites.set(transaction.id, { ...transaction, id });
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    const tx = database.transaction('transactions', 'readwrite');
+    const store = tx.objectStore('transactions');
+    rewrites.forEach((updated, oldId) => {
+      store.delete(oldId);
+      store.put(updated);
+    });
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+
+  return transactions.map((transaction) => rewrites.get(transaction.id) ?? transaction);
+};
+
+export const loadTransactions = async (): Promise<Transaction[]> => {
+  const database = await openDatabase();
+  try {
+    const raw = await new Promise<Transaction[]>((resolve, reject) => {
+      const tx = database.transaction('transactions', 'readonly');
+      const request = tx.objectStore('transactions').getAll();
+      request.onerror = () => reject(request.error);
+      tx.oncomplete = () => resolve(request.result as Transaction[]);
+      tx.onerror = () => reject(tx.error);
+    });
+    const migrated = await migrateTransactionIds(database, raw);
+    return migrated.sort((a, b) => b.date.localeCompare(a.date));
+  } finally {
+    database.close();
+  }
 };
 
 export const saveImport = async (
@@ -119,7 +188,6 @@ export const updateTransactionAccount = async (
     getRequest.onsuccess = () => {
       const existing = getRequest.result as Transaction | undefined;
       if (!existing) {
-        resolve(undefined);
         return;
       }
 

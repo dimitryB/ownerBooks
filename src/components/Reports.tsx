@@ -3,6 +3,7 @@ import { accounts } from '../domain/accounts';
 import {
   buildBalanceSheetReport,
   buildProfitAndLossReport,
+  fiscalYearOf,
 } from '../domain/reporting';
 import type {
   BalanceSheetReport,
@@ -18,6 +19,18 @@ interface ReportsProps {
 }
 
 const currentYear = new Date().getFullYear();
+const todayIso = () => new Date().toISOString().slice(0, 10);
+
+const monthShort = (month: number) =>
+  new Date(Date.UTC(2000, month - 1, 1)).toLocaleString(undefined, { month: 'short' });
+
+const fiscalYearLabel = (year: number, startMonth: number) => {
+  if (startMonth === 1) {
+    return `${year}`;
+  }
+  const endMonth = startMonth - 1;
+  return `FY${year} (${monthShort(startMonth)} ${year} – ${monthShort(endMonth)} ${year + 1})`;
+};
 
 const formatMoney = (amount: number) =>
   amount.toLocaleString(undefined, {
@@ -31,7 +44,7 @@ const reportRowsToCsv = (
 ) => {
   const escape = (value: string) => `"${value.replace(/"/g, '""')}"`;
   return [
-    title,
+    escape(title),
     'Line,Amount',
     ...rows.map((row) => `${escape(row.label)},${row.amount.toFixed(2)}`),
   ].join('\n');
@@ -114,14 +127,16 @@ export default function Reports({ transactions, settings }: ReportsProps) {
     () =>
       Array.from(
         new Set([
-          currentYear.toString(),
-          ...transactions.map((transaction) => transaction.date.slice(0, 4)),
+          fiscalYearOf(todayIso(), settings.taxYearStartMonth),
+          ...transactions.map((transaction) =>
+            fiscalYearOf(transaction.date, settings.taxYearStartMonth),
+          ),
         ]),
-      ).sort((a, b) => b.localeCompare(a)),
-    [transactions],
+      ).sort((a, b) => b - a),
+    [transactions, settings.taxYearStartMonth],
   );
-  const [year, setYear] = useState(Number(years[0] ?? currentYear));
-  const profitAndLoss = buildProfitAndLossReport(transactions, accounts, year);
+  const [year, setYear] = useState(years[0] ?? currentYear);
+  const profitAndLoss = buildProfitAndLossReport(transactions, accounts, settings, year);
   const balanceSheet = buildBalanceSheetReport(transactions, accounts, settings, year);
   const hasUncategorized =
     profitAndLoss.uncategorizedCount > 0 || balanceSheet.uncategorizedCount > 0;
@@ -141,7 +156,7 @@ export default function Reports({ transactions, settings }: ReportsProps) {
           >
             {years.map((availableYear) => (
               <option value={availableYear} key={availableYear}>
-                {availableYear}
+                {fiscalYearLabel(availableYear, settings.taxYearStartMonth)}
               </option>
             ))}
           </select>
@@ -150,8 +165,10 @@ export default function Reports({ transactions, settings }: ReportsProps) {
 
       {hasUncategorized && (
         <p className="warning">
-          {profitAndLoss.uncategorizedCount} selected-year transaction(s) are
-          uncategorized. Categorize all rows before accountant handoff.
+          {profitAndLoss.uncategorizedCount} selected-year and{' '}
+          {balanceSheet.uncategorizedCount - profitAndLoss.uncategorizedCount}{' '}
+          prior-year transaction(s) are uncategorized. Categorize all rows
+          before accountant handoff.
         </p>
       )}
 

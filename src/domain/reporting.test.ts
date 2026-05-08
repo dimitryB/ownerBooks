@@ -41,6 +41,7 @@ describe('buildProfitAndLossReport', () => {
         transaction('prior-year', '2025-03-01', 500, 'consulting-income'),
       ],
       accounts,
+      settings,
       2026,
     );
 
@@ -49,6 +50,27 @@ describe('buildProfitAndLossReport', () => {
     expect(report.netIncome).toBe(874.5);
     expect(report.uncategorizedCount).toBe(1);
     expect(report.uncategorizedTotal).toBe(-25);
+  });
+
+  it('uses the configured fiscal year start month', () => {
+    const julyFiscalYear: CompanySettings = {
+      ...settings,
+      taxYearStartMonth: 7,
+    };
+    const report = buildProfitAndLossReport(
+      [
+        // FY2026 runs July 2026 through June 2027
+        transaction('july-2026', '2026-07-15', 1000, 'consulting-income'),
+        transaction('may-2027', '2027-05-15', 500, 'consulting-income'),
+        // June 2026 belongs to FY2025
+        transaction('june-2026', '2026-06-15', 9999, 'consulting-income'),
+      ],
+      accounts,
+      julyFiscalYear,
+      2026,
+    );
+
+    expect(report.totalRevenue).toBe(1500);
   });
 });
 
@@ -91,7 +113,7 @@ describe('buildBalanceSheetReport', () => {
     expect(report.balanceCheck).toBe(0);
   });
 
-  it('reports selected-year uncategorized totals without adding them to cash', () => {
+  it('includes uncategorized rows in cash and surfaces the imbalance via balanceCheck', () => {
     const report = buildBalanceSheetReport(
       [
         transaction('income', '2026-03-01', 100, 'consulting-income'),
@@ -102,8 +124,9 @@ describe('buildBalanceSheetReport', () => {
       2026,
     );
 
-    expect(report.totalAssets).toBe(100);
+    expect(report.totalAssets).toBe(50);
     expect(report.uncategorizedCount).toBe(1);
     expect(report.uncategorizedTotal).toBe(-50);
+    expect(report.balanceCheck).toBe(-50);
   });
 });
