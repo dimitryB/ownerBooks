@@ -1,0 +1,241 @@
+import { useMemo, useState } from 'react';
+import { accounts } from '../domain/accounts';
+import {
+  buildBalanceSheetReport,
+  buildProfitAndLossReport,
+} from '../domain/reporting';
+import type {
+  BalanceSheetReport,
+  CompanySettings,
+  ProfitAndLossReport,
+  ReportRow,
+  Transaction,
+} from '../domain/types';
+
+interface ReportsProps {
+  transactions: Transaction[];
+  settings: CompanySettings;
+}
+
+const currentYear = new Date().getFullYear();
+
+const formatMoney = (amount: number) =>
+  amount.toLocaleString(undefined, {
+    style: 'currency',
+    currency: 'USD',
+  });
+
+const reportRowsToCsv = (
+  title: string,
+  rows: { label: string; amount: number }[],
+) => {
+  const escape = (value: string) => `"${value.replace(/"/g, '""')}"`;
+  return [
+    title,
+    'Line,Amount',
+    ...rows.map((row) => `${escape(row.label)},${row.amount.toFixed(2)}`),
+  ].join('\n');
+};
+
+const downloadCsv = (filename: string, csv: string) => {
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+};
+
+function ReportTable({
+  title,
+  rows,
+  totalLabel,
+  total,
+}: {
+  title: string;
+  rows: ReportRow[];
+  totalLabel: string;
+  total: number;
+}) {
+  return (
+    <div>
+      <h3>{title}</h3>
+      <table>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.accountId}>
+              <td>{row.accountName}</td>
+              <td className="amount">{formatMoney(row.amount)}</td>
+            </tr>
+          ))}
+          {rows.length === 0 && (
+            <tr>
+              <td>No activity</td>
+              <td className="amount">{formatMoney(0)}</td>
+            </tr>
+          )}
+          <tr className="total">
+            <td>{totalLabel}</td>
+            <td className="amount">{formatMoney(total)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+const profitAndLossCsv = (report: ProfitAndLossReport) =>
+  reportRowsToCsv(`Profit and Loss ${report.year}`, [
+    ...report.revenue.map((row) => ({ label: `Revenue - ${row.accountName}`, amount: row.amount })),
+    { label: 'Total Revenue', amount: report.totalRevenue },
+    ...report.expenses.map((row) => ({ label: `Expense - ${row.accountName}`, amount: row.amount })),
+    { label: 'Total Expenses', amount: report.totalExpenses },
+    { label: 'Net Income', amount: report.netIncome },
+    { label: 'Uncategorized Total', amount: report.uncategorizedTotal },
+  ]);
+
+const balanceSheetCsv = (report: BalanceSheetReport) =>
+  reportRowsToCsv(`Balance Sheet ${report.year}`, [
+    ...report.assets.map((row) => ({ label: `Asset - ${row.accountName}`, amount: row.amount })),
+    { label: 'Total Assets', amount: report.totalAssets },
+    ...report.liabilities.map((row) => ({
+      label: `Liability - ${row.accountName}`,
+      amount: row.amount,
+    })),
+    { label: 'Total Liabilities', amount: report.totalLiabilities },
+    ...report.equity.map((row) => ({ label: `Equity - ${row.accountName}`, amount: row.amount })),
+    { label: 'Total Equity', amount: report.totalEquity },
+    { label: 'Balance Check', amount: report.balanceCheck },
+    { label: 'Uncategorized Total', amount: report.uncategorizedTotal },
+  ]);
+
+export default function Reports({ transactions, settings }: ReportsProps) {
+  const years = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          currentYear.toString(),
+          ...transactions.map((transaction) => transaction.date.slice(0, 4)),
+        ]),
+      ).sort((a, b) => b.localeCompare(a)),
+    [transactions],
+  );
+  const [year, setYear] = useState(Number(years[0] ?? currentYear));
+  const profitAndLoss = buildProfitAndLossReport(transactions, accounts, year);
+  const balanceSheet = buildBalanceSheetReport(transactions, accounts, settings, year);
+  const hasUncategorized =
+    profitAndLoss.uncategorizedCount > 0 || balanceSheet.uncategorizedCount > 0;
+
+  return (
+    <section className="card">
+      <div className="section-heading">
+        <div>
+          <h2>Reports</h2>
+          <p>{settings.companyName} accountant handoff summaries.</p>
+        </div>
+        <label className="field small">
+          Tax year
+          <select
+            value={year}
+            onChange={(event) => setYear(Number(event.target.value))}
+          >
+            {years.map((availableYear) => (
+              <option value={availableYear} key={availableYear}>
+                {availableYear}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {hasUncategorized && (
+        <p className="warning">
+          {profitAndLoss.uncategorizedCount} selected-year transaction(s) are
+          uncategorized. Categorize all rows before accountant handoff.
+        </p>
+      )}
+
+      <div className="report-grid">
+        <div className="report-card">
+          <div className="section-heading">
+            <h3>Profit & Loss</h3>
+            <button
+              type="button"
+              onClick={() =>
+                downloadCsv(`profit-and-loss-${year}.csv`, profitAndLossCsv(profitAndLoss))
+              }
+            >
+              Export CSV
+            </button>
+          </div>
+          <ReportTable
+            title="Revenue"
+            rows={profitAndLoss.revenue}
+            totalLabel="Total Revenue"
+            total={profitAndLoss.totalRevenue}
+          />
+          <ReportTable
+            title="Expenses"
+            rows={profitAndLoss.expenses}
+            totalLabel="Total Expenses"
+            total={profitAndLoss.totalExpenses}
+          />
+          <table>
+            <tbody>
+              <tr className="total">
+                <td>Net Income</td>
+                <td className="amount">{formatMoney(profitAndLoss.netIncome)}</td>
+              </tr>
+              <tr>
+                <td>Uncategorized Total</td>
+                <td className="amount">
+                  {formatMoney(profitAndLoss.uncategorizedTotal)}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div className="report-card">
+          <div className="section-heading">
+            <h3>Balance Sheet</h3>
+            <button
+              type="button"
+              onClick={() =>
+                downloadCsv(`balance-sheet-${year}.csv`, balanceSheetCsv(balanceSheet))
+              }
+            >
+              Export CSV
+            </button>
+          </div>
+          <ReportTable
+            title="Assets"
+            rows={balanceSheet.assets}
+            totalLabel="Total Assets"
+            total={balanceSheet.totalAssets}
+          />
+          <ReportTable
+            title="Liabilities"
+            rows={balanceSheet.liabilities}
+            totalLabel="Total Liabilities"
+            total={balanceSheet.totalLiabilities}
+          />
+          <ReportTable
+            title="Equity"
+            rows={balanceSheet.equity}
+            totalLabel="Total Equity"
+            total={balanceSheet.totalEquity}
+          />
+          <table>
+            <tbody>
+              <tr className="total">
+                <td>Balance Check</td>
+                <td className="amount">{formatMoney(balanceSheet.balanceCheck)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  );
+}
