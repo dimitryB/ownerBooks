@@ -84,6 +84,11 @@ button:disabled {
   font-weight: 700;
 }
 
+.hint {
+  color: #5b687c;
+  font-size: 0.9rem;
+}
+
 .tabs {
   display: flex;
   flex-wrap: wrap;

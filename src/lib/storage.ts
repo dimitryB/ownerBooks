@@ -1,4 +1,5 @@
 import type { CompanySettings, ImportBatch, Transaction } from '../domain/types';
+import { defaultSourceAccountId } from '../domain/accounts';
 import { stableTransactionId } from './csv';
 
 const DB_NAME = 'local-scorp-books';
@@ -104,31 +105,43 @@ const migrateTransactionIds = async (
   database: IDBDatabase,
   transactions: Transaction[],
 ): Promise<Transaction[]> => {
+  const transactionHashInput = (transaction: Transaction) => ({
+    sourceRow: transaction.sourceRow,
+    date: transaction.date,
+    description: transaction.description,
+    amount: transaction.amount,
+    raw: transaction.raw,
+  });
+  const currentIdFor = (transaction: Transaction) =>
+    stableTransactionId(
+      `${transaction.sourceAccountId ?? defaultSourceAccountId}-${transaction.sourceFile}`,
+      transactionHashInput(transaction),
+    );
   const stale = transactions.filter(
-    (transaction) =>
-      stableTransactionId(transaction.sourceFile, {
-        sourceRow: transaction.sourceRow,
-        date: transaction.date,
-        description: transaction.description,
-        amount: transaction.amount,
-        raw: transaction.raw,
-      }) !== transaction.id,
+    (transaction) => {
+      const withSource = {
+        ...transaction,
+        sourceAccountId: transaction.sourceAccountId ?? defaultSourceAccountId,
+      };
+      return currentIdFor(withSource) !== transaction.id;
+    },
   );
 
   if (stale.length === 0) {
-    return transactions;
+    return transactions.map((transaction) => ({
+      ...transaction,
+      sourceAccountId: transaction.sourceAccountId ?? defaultSourceAccountId,
+    }));
   }
 
   const rewrites = new Map<string, Transaction>();
   stale.forEach((transaction) => {
-    const id = stableTransactionId(transaction.sourceFile, {
-      sourceRow: transaction.sourceRow,
-      date: transaction.date,
-      description: transaction.description,
-      amount: transaction.amount,
-      raw: transaction.raw,
+    const id = currentIdFor(transaction);
+    rewrites.set(transaction.id, {
+      ...transaction,
+      id,
+      sourceAccountId: transaction.sourceAccountId ?? defaultSourceAccountId,
     });
-    rewrites.set(transaction.id, { ...transaction, id });
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -142,7 +155,13 @@ const migrateTransactionIds = async (
     tx.onerror = () => reject(tx.error);
   });
 
-  return transactions.map((transaction) => rewrites.get(transaction.id) ?? transaction);
+  return transactions.map(
+    (transaction) =>
+      rewrites.get(transaction.id) ?? {
+        ...transaction,
+        sourceAccountId: transaction.sourceAccountId ?? defaultSourceAccountId,
+      },
+  );
 };
 
 export const loadTransactions = async (): Promise<Transaction[]> => {
@@ -206,6 +225,14 @@ export const updateTransactionAccount = async (
       database.close();
       reject(transaction.error);
     };
+  });
+};
+
+export const saveTransactions = async (
+  transactions: Transaction[],
+): Promise<void> => {
+  await transactionRequest(['transactions'], (stores) => {
+    transactions.forEach((transaction) => stores.transactions.put(transaction));
   });
 };
 

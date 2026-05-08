@@ -3,6 +3,7 @@ import CsvImport from './components/CsvImport';
 import Reports from './components/Reports';
 import Settings from './components/Settings';
 import TransactionsTable from './components/TransactionsTable';
+import { transferAccountId } from './domain/accounts';
 import type { CompanySettings, ImportBatch, Transaction } from './domain/types';
 import {
   defaultSettings,
@@ -10,6 +11,7 @@ import {
   loadTransactions,
   saveImport,
   saveSettings,
+  saveTransactions,
   updateTransactionAccount,
 } from './lib/storage';
 
@@ -61,6 +63,40 @@ export default function App() {
     id: string,
     accountId: string | undefined,
   ) => {
+    if (accountId !== transferAccountId) {
+      const existing = transactions.find((transaction) => transaction.id === id);
+      const matched = existing?.transferMatchId
+        ? transactions.find(
+            (transaction) =>
+              transaction.id !== id &&
+              transaction.transferMatchId === existing.transferMatchId,
+          )
+        : undefined;
+
+      if (existing?.transferMatchId) {
+        const now = new Date().toISOString();
+        const updates = [
+          {
+            ...existing,
+            accountId,
+            transferMatchId: undefined,
+            updatedAt: now,
+          },
+          ...(matched
+            ? [{ ...matched, transferMatchId: undefined, updatedAt: now }]
+            : []),
+        ];
+        await saveTransactions(updates);
+        setTransactions((current) =>
+          current.map((transaction) => {
+            const update = updates.find((candidate) => candidate.id === transaction.id);
+            return update ?? transaction;
+          }),
+        );
+        return;
+      }
+    }
+
     const updated = await updateTransactionAccount(id, accountId);
     if (!updated) {
       return;
@@ -70,6 +106,102 @@ export default function App() {
       current.map((transaction) =>
         transaction.id === id ? updated : transaction,
       ),
+    );
+  };
+
+  const handleTransferMatch = async (
+    id: string,
+    matchId: string | undefined,
+  ) => {
+    const transaction = transactions.find((candidate) => candidate.id === id);
+    if (!transaction) {
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const existingMatch = transaction.transferMatchId
+      ? transactions.find(
+          (candidate) =>
+            candidate.id !== id &&
+            candidate.transferMatchId === transaction.transferMatchId,
+        )
+      : undefined;
+
+    if (!matchId) {
+      const updates = [
+        {
+          ...transaction,
+          transferMatchId: undefined,
+          updatedAt: now,
+        },
+        ...(existingMatch
+          ? [{ ...existingMatch, transferMatchId: undefined, updatedAt: now }]
+          : []),
+      ];
+      await saveTransactions(updates);
+      setTransactions((current) =>
+        current.map((candidate) => {
+          const update = updates.find((item) => item.id === candidate.id);
+          return update ?? candidate;
+        }),
+      );
+      return;
+    }
+
+    const match = transactions.find((candidate) => candidate.id === matchId);
+    if (!match) {
+      return;
+    }
+
+    const transferMatchId = `transfer-${[id, matchId].sort().join('-')}`;
+    const matchExistingMatch = match.transferMatchId
+      ? transactions.find(
+          (candidate) =>
+            candidate.id !== match.id &&
+            candidate.id !== transaction.id &&
+            candidate.transferMatchId === match.transferMatchId,
+        )
+      : undefined;
+    const updatesById = new Map<string, Transaction>();
+    [
+      existingMatch && existingMatch.id !== match.id
+        ? {
+            ...existingMatch,
+            transferMatchId: undefined,
+            updatedAt: now,
+          }
+        : undefined,
+      matchExistingMatch
+        ? {
+            ...matchExistingMatch,
+            transferMatchId: undefined,
+            updatedAt: now,
+          }
+        : undefined,
+      {
+        ...transaction,
+        accountId: transferAccountId,
+        transferMatchId,
+        updatedAt: now,
+      },
+      {
+        ...match,
+        accountId: transferAccountId,
+        transferMatchId,
+        updatedAt: now,
+      },
+    ].forEach((update) => {
+      if (update) {
+        updatesById.set(update.id, update);
+      }
+    });
+    const updates = Array.from(updatesById.values());
+    await saveTransactions(updates);
+    setTransactions((current) =>
+      current.map((candidate) => {
+        const update = updates.find((item) => item.id === candidate.id);
+        return update ?? candidate;
+      }),
     );
   };
 
@@ -118,6 +250,7 @@ export default function App() {
             <TransactionsTable
               transactions={transactions}
               onAccountChange={handleAccountChange}
+              onTransferMatch={handleTransferMatch}
             />
           )}
           {activeTab === 'reports' && (

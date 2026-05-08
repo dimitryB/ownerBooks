@@ -120,6 +120,7 @@ const balanceSheetCsv = (report: BalanceSheetReport) =>
     { label: 'Total Equity', amount: report.totalEquity },
     { label: 'Balance Check', amount: report.balanceCheck },
     { label: 'Uncategorized Total', amount: report.uncategorizedTotal },
+    { label: 'Unmatched Transfer Total', amount: report.unmatchedTransferTotal },
   ]);
 
 export default function Reports({ transactions, settings }: ReportsProps) {
@@ -140,6 +141,7 @@ export default function Reports({ transactions, settings }: ReportsProps) {
   const balanceSheet = buildBalanceSheetReport(transactions, accounts, settings, year);
   const hasUncategorized =
     profitAndLoss.uncategorizedCount > 0 || balanceSheet.uncategorizedCount > 0;
+  const hasUnmatchedTransfers = balanceSheet.unmatchedTransferCount > 0;
 
   return (
     <section className="card">
@@ -169,6 +171,13 @@ export default function Reports({ transactions, settings }: ReportsProps) {
           {balanceSheet.uncategorizedCount - profitAndLoss.uncategorizedCount}{' '}
           prior-year transaction(s) are uncategorized. Categorize all rows
           before accountant handoff.
+        </p>
+      )}
+      {hasUnmatchedTransfers && (
+        <p className="warning">
+          {balanceSheet.unmatchedTransferCount} transfer transaction(s) are not
+          matched to the other side. Match transfers before relying on the
+          balance sheet.
         </p>
       )}
 
@@ -248,6 +257,12 @@ export default function Reports({ transactions, settings }: ReportsProps) {
               <tr className="total">
                 <td>Balance Check</td>
                 <td className="amount">{formatMoney(balanceSheet.balanceCheck)}</td>
+              </tr>
+              <tr>
+                <td>Unmatched Transfer Total</td>
+                <td className="amount">
+                  {formatMoney(balanceSheet.unmatchedTransferTotal)}
+                </td>
               </tr>
             </tbody>
           </table>

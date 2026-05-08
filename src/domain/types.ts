@@ -1,4 +1,12 @@
-export type AccountType = 'asset' | 'liability' | 'equity' | 'income' | 'expense';
+export type AccountType =
+  | 'asset'
+  | 'liability'
+  | 'equity'
+  | 'income'
+  | 'expense'
+  | 'transfer';
+
+export type SourceAccountType = 'checking' | 'savings' | 'credit-card';
 
 export type NormalBalance = 'debit' | 'credit';
 
@@ -17,6 +25,7 @@ export interface Account {
   normalBalance: NormalBalance;
   reportSection: ReportSection;
   taxCategory?: string;
+  sourceAccountType?: SourceAccountType;
 }
 
 export interface Transaction {
@@ -27,7 +36,9 @@ export interface Transaction {
   date: string;
   description: string;
   amount: number;
+  sourceAccountId?: string;
   accountId?: string;
+  transferMatchId?: string;
   externalAccountName?: string;
   externalType?: string;
   raw: Record<string, string>;
@@ -77,6 +88,8 @@ export interface BalanceSheetReport {
   currentYearNetIncome: number;
   uncategorizedTotal: number;
   uncategorizedCount: number;
+  unmatchedTransferCount: number;
+  unmatchedTransferTotal: number;
   totalAssets: number;
   totalLiabilities: number;
   totalEquity: number;

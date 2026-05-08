@@ -1,5 +1,9 @@
 import { useMemo, useState } from 'react';
-import { categorizationAccounts } from '../domain/accounts';
+import {
+  categorizationAccounts,
+  defaultSourceAccountId,
+  sourceAccounts,
+} from '../domain/accounts';
 import type { ColumnMapping, ImportBatch, Transaction } from '../domain/types';
 import {
   detectColumns,
@@ -18,6 +22,7 @@ interface CsvImportProps {
 }
 
 type ImportMode = 'bank' | 'quickbooks';
+const skipQuickBooksRows = '__skip__';
 
 const batchId = (filename: string) => `batch-${Date.now()}-${filename.replace(/\W+/g, '-')}`;
 
@@ -28,6 +33,10 @@ export default function CsvImport({ onImport }: CsvImportProps) {
   const [mapping, setMapping] = useState<ColumnMapping>({});
   const [quickBooksMapping, setQuickBooksMapping] = useState<QuickBooksMapping>({});
   const [accountMappings, setAccountMappings] = useState<Record<string, string>>({});
+  const [sourceAccountMappings, setSourceAccountMappings] = useState<
+    Record<string, string>
+  >({});
+  const [sourceAccountId, setSourceAccountId] = useState(defaultSourceAccountId);
   const [status, setStatus] = useState('');
 
   const parsed = useMemo(() => parseCsv(csvText), [csvText]);
@@ -49,6 +58,23 @@ export default function CsvImport({ onImport }: CsvImportProps) {
       ).sort((a, b) => a.localeCompare(b)),
     [preview.rows],
   );
+  const quickBooksRowsMissingAccount =
+    mode === 'quickbooks'
+      ? preview.rows.filter((row) => !row.externalAccountName).length
+      : 0;
+  const unmappedQuickBooksSourceAccounts =
+    mode === 'quickbooks'
+      ? externalAccountNames.filter((accountName) => !sourceAccountMappings[accountName])
+      : [];
+  const rowsReadyToImport =
+    mode === 'quickbooks'
+      ? preview.rows.filter(
+          (row) =>
+            row.externalAccountName &&
+            sourceAccountMappings[row.externalAccountName] &&
+            sourceAccountMappings[row.externalAccountName] !== skipQuickBooksRows,
+        )
+      : preview.rows;
 
   const handleFile = async (file: File | undefined) => {
     if (!file) {
@@ -62,6 +88,7 @@ export default function CsvImport({ onImport }: CsvImportProps) {
     setMapping(detectColumns(parsedFile.headers));
     setQuickBooksMapping(detectQuickBooksColumns(parsedFile.headers));
     setAccountMappings({});
+    setSourceAccountMappings({});
     setStatus('');
   };
 
@@ -80,29 +107,43 @@ export default function CsvImport({ onImport }: CsvImportProps) {
   };
 
   const importRows = async () => {
-    if (!filename || preview.rows.length === 0 || preview.issues.length > 0) {
+    if (
+      !filename ||
+      rowsReadyToImport.length === 0 ||
+      preview.issues.length > 0 ||
+      quickBooksRowsMissingAccount > 0 ||
+      unmappedQuickBooksSourceAccounts.length > 0
+    ) {
       return;
     }
 
     const now = new Date().toISOString();
     const id = batchId(filename);
-    const transactions = preview.rows.map<Transaction>((row) => ({
-      id: stableTransactionId(filename, row),
-      importBatchId: id,
-      sourceFile: filename,
-      sourceRow: row.sourceRow,
-      date: row.date,
-      description: row.description,
-      amount: row.amount,
-      accountId: row.externalAccountName
-        ? accountMappings[row.externalAccountName] || undefined
-        : undefined,
-      externalAccountName: row.externalAccountName,
-      externalType: row.externalType,
-      raw: row.raw,
-      createdAt: now,
-      updatedAt: now,
-    }));
+    const transactions = rowsReadyToImport.map<Transaction>((row) => {
+      const rowSourceAccountId =
+        mode === 'quickbooks' && row.externalAccountName
+          ? sourceAccountMappings[row.externalAccountName]
+          : sourceAccountId;
+
+      return {
+        id: stableTransactionId(`${rowSourceAccountId}-${filename}`, row),
+        importBatchId: id,
+        sourceFile: filename,
+        sourceRow: row.sourceRow,
+        date: row.date,
+        description: row.description,
+        amount: row.amount,
+        sourceAccountId: rowSourceAccountId,
+        accountId: row.externalAccountName
+          ? accountMappings[row.externalAccountName] || undefined
+          : undefined,
+        externalAccountName: row.externalAccountName,
+        externalType: row.externalType,
+        raw: row.raw,
+        createdAt: now,
+        updatedAt: now,
+      };
+    });
 
     await onImport(
       {
@@ -147,6 +188,25 @@ export default function CsvImport({ onImport }: CsvImportProps) {
           onChange={(event) => void handleFile(event.target.files?.[0])}
         />
       </label>
+      <label className="field">
+        {mode === 'quickbooks' ? 'Default bank CSV source account' : 'Source account'}
+        <select
+          value={sourceAccountId}
+          onChange={(event) => setSourceAccountId(event.target.value)}
+          disabled={mode === 'quickbooks'}
+        >
+          {sourceAccounts.map((account) => (
+            <option value={account.id} key={account.id}>
+              {account.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="hint">
+        {mode === 'quickbooks'
+          ? 'QuickBooks exports can contain multiple accounts. Map each QBO account below so only checking, savings, and credit-card source rows are imported.'
+          : 'Pick the account this CSV came from. Checking and savings increase assets when amounts are positive. Credit card charges should import as negative amounts; payments should import as positive amounts.'}
+      </p>
 
       {parsed.headers.length > 0 && (
         <>
@@ -216,7 +276,42 @@ export default function CsvImport({ onImport }: CsvImportProps) {
 
           {mode === 'quickbooks' && externalAccountNames.length > 0 && (
             <div className="card nested">
-              <h3>Map QuickBooks accounts</h3>
+              <h3>Map QuickBooks source accounts</h3>
+              <p>
+                Required: choose which QBO accounts represent imported source
+                accounts. Skip income, expense, equity, and other non-source
+                accounts from full ledger exports.
+              </p>
+              <div className="mapping-grid">
+                {externalAccountNames.map((accountName) => (
+                  <label className="field" key={accountName}>
+                    {accountName}
+                    <select
+                      value={sourceAccountMappings[accountName] ?? ''}
+                      onChange={(event) =>
+                        setSourceAccountMappings((current) => ({
+                          ...current,
+                          [accountName]: event.target.value,
+                        }))
+                      }
+                    >
+                      <option value="">Choose source or skip</option>
+                      <option value={skipQuickBooksRows}>Skip rows from this account</option>
+                      {sourceAccounts.map((account) => (
+                        <option value={account.id} key={account.id}>
+                          {account.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {mode === 'quickbooks' && externalAccountNames.length > 0 && (
+            <div className="card nested">
+              <h3>Map QuickBooks categories</h3>
               <p>
                 Optional: map QBO account names to this MVP chart now. Unmapped
                 rows import as uncategorized and can be assigned later.
@@ -244,6 +339,26 @@ export default function CsvImport({ onImport }: CsvImportProps) {
                   </label>
                 ))}
               </div>
+            </div>
+          )}
+
+          {(quickBooksRowsMissingAccount > 0 ||
+            unmappedQuickBooksSourceAccounts.length > 0) && (
+            <div className="warning">
+              <strong>QuickBooks source mapping required:</strong>
+              <ul>
+                {quickBooksRowsMissingAccount > 0 && (
+                  <li>
+                    {quickBooksRowsMissingAccount} row(s) are missing a mapped
+                    QuickBooks account/source column.
+                  </li>
+                )}
+                {unmappedQuickBooksSourceAccounts.map((accountName) => (
+                  <li key={accountName}>
+                    Choose a source account or skip rows for {accountName}.
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
 
@@ -299,9 +414,14 @@ export default function CsvImport({ onImport }: CsvImportProps) {
           <button
             type="button"
             onClick={() => void importRows()}
-            disabled={preview.rows.length === 0 || preview.issues.length > 0}
+            disabled={
+              rowsReadyToImport.length === 0 ||
+              preview.issues.length > 0 ||
+              quickBooksRowsMissingAccount > 0 ||
+              unmappedQuickBooksSourceAccounts.length > 0
+            }
           >
-            Import {preview.rows.length} valid rows
+            Import {rowsReadyToImport.length} valid rows
           </button>
           {status && <p className="success">{status}</p>}
         </>

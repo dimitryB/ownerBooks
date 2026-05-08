@@ -1,17 +1,33 @@
 import { useMemo, useState } from 'react';
-import { categorizationAccounts } from '../domain/accounts';
+import {
+  accountById,
+  categorizationAccounts,
+  defaultSourceAccountId,
+  transferAccountId,
+} from '../domain/accounts';
 import type { Transaction } from '../domain/types';
 
 interface TransactionsTableProps {
   transactions: Transaction[];
   onAccountChange: (id: string, accountId: string | undefined) => Promise<void>;
+  onTransferMatch: (id: string, matchId: string | undefined) => Promise<void>;
 }
 
-type StatusFilter = 'all' | 'categorized' | 'uncategorized';
+type StatusFilter = 'all' | 'categorized' | 'uncategorized' | 'unmatched-transfer';
+
+const cents = (value: number) => Math.round(value * 100);
+
+const daysBetween = (first: string, second: string) =>
+  Math.abs(
+    (new Date(`${first}T00:00:00`).getTime() -
+      new Date(`${second}T00:00:00`).getTime()) /
+      86_400_000,
+  );
 
 export default function TransactionsTable({
   transactions,
   onAccountChange,
+  onTransferMatch,
 }: TransactionsTableProps) {
   const [year, setYear] = useState('all');
   const [status, setStatus] = useState<StatusFilter>('all');
@@ -30,13 +46,48 @@ export default function TransactionsTable({
     const matchesStatus =
       status === 'all' ||
       (status === 'categorized' && transaction.accountId) ||
-      (status === 'uncategorized' && !transaction.accountId);
+      (status === 'uncategorized' && !transaction.accountId) ||
+      (status === 'unmatched-transfer' &&
+        transaction.accountId === transferAccountId &&
+        !transaction.transferMatchId);
     const matchesSearch = transaction.description
       .toLowerCase()
       .includes(search.toLowerCase());
 
     return matchesYear && matchesStatus && matchesSearch;
   });
+
+  const sourceAccountName = (sourceAccountId: string | undefined) =>
+    accountById.get(sourceAccountId ?? defaultSourceAccountId)?.name ?? 'Checking';
+
+  const transferCounterpartId = (transaction: Transaction) =>
+    transaction.transferMatchId
+      ? transactions.find(
+          (candidate) =>
+            candidate.id !== transaction.id &&
+            candidate.transferMatchId === transaction.transferMatchId,
+        )?.id
+      : undefined;
+
+  const transferCandidates = (transaction: Transaction) =>
+    transactions
+      .filter((candidate) => {
+        if (candidate.id === transaction.id) {
+          return false;
+        }
+        const existingCounterpartId = transferCounterpartId(transaction);
+        if (candidate.id === existingCounterpartId) {
+          return true;
+        }
+        return (
+          !candidate.transferMatchId &&
+          (candidate.sourceAccountId ?? defaultSourceAccountId) !==
+            (transaction.sourceAccountId ?? defaultSourceAccountId) &&
+          cents(candidate.amount + transaction.amount) === 0 &&
+          daysBetween(candidate.date, transaction.date) <= 14
+        );
+      })
+      .sort((a, b) => a.date.localeCompare(b.date));
 
   return (
     <section className="card">
@@ -62,6 +113,7 @@ export default function TransactionsTable({
             <option value="all">All</option>
             <option value="uncategorized">Uncategorized</option>
             <option value="categorized">Categorized</option>
+            <option value="unmatched-transfer">Unmatched transfers</option>
           </select>
         </label>
         <label className="field grow">
@@ -78,9 +130,11 @@ export default function TransactionsTable({
           <thead>
             <tr>
               <th>Date</th>
+              <th>Source account</th>
               <th>Description</th>
               <th className="amount">Amount</th>
               <th>Account</th>
+              <th>Transfer match</th>
               <th>Source</th>
               <th>External</th>
               <th>Batch</th>
@@ -93,6 +147,7 @@ export default function TransactionsTable({
                 className={!transaction.accountId ? 'uncategorized' : undefined}
               >
                 <td>{transaction.date}</td>
+                <td>{sourceAccountName(transaction.sourceAccountId)}</td>
                 <td>{transaction.description}</td>
                 <td className="amount">{transaction.amount.toFixed(2)}</td>
                 <td>
@@ -114,6 +169,29 @@ export default function TransactionsTable({
                   </select>
                 </td>
                 <td>
+                  {transaction.accountId === transferAccountId ? (
+                    <select
+                      value={transferCounterpartId(transaction) ?? ''}
+                      onChange={(event) =>
+                        void onTransferMatch(
+                          transaction.id,
+                          event.target.value || undefined,
+                        )
+                      }
+                    >
+                      <option value="">Unmatched transfer</option>
+                      {transferCandidates(transaction).map((candidate) => (
+                        <option value={candidate.id} key={candidate.id}>
+                          {candidate.date} · {sourceAccountName(candidate.sourceAccountId)} ·{' '}
+                          {candidate.description} · {candidate.amount.toFixed(2)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    '—'
+                  )}
+                </td>
+                <td>
                   {transaction.sourceFile} row {transaction.sourceRow}
                 </td>
                 <td>
@@ -126,7 +204,7 @@ export default function TransactionsTable({
             ))}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={7}>No transactions match the current filters.</td>
+                <td colSpan={9}>No transactions match the current filters.</td>
               </tr>
             )}
           </tbody>

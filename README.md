@@ -31,6 +31,18 @@ The importer supports a preview and column-mapping step instead of assuming one 
 
 Rows with invalid dates, blank descriptions, zero amounts, or missing amount fields are shown as validation issues before import.
 
+## Source Accounts and Transfers
+
+Each import requires a source account: `Checking`, `Savings`, or `Credit Card Payable`. Checking and savings are asset accounts on the balance sheet. Credit card activity is reported as a liability; for credit card CSVs, charges should import as negative amounts and payments should import as positive amounts.
+
+Transfers between accounts should be categorized as `Transfer Between Accounts` in the Transactions view. After both sides are imported, use the transfer match dropdown to pair the outgoing row with the incoming row. Matched transfers stay off the P&L and move balances between source accounts. Unmatched transfers show a report warning because only one side has been identified.
+
+Common examples:
+
+- Checking to savings: checking row `-500`, savings row `500`, both categorized and matched as a transfer.
+- Checking payment to credit card: checking row `-100`, credit card row `100`, both categorized and matched as a transfer.
+- Credit card purchase: credit card row `-75`, categorized to the related expense account, not matched as a transfer.
+
 ## QuickBooks Online Exports
 
 Use the `QuickBooks export` option in Import for CSV files exported from QuickBooks Online reports such as Transaction Detail by Account or General Ledger. The importer detects common QBO columns including `Date`, `Transaction Type`, `Num`, `Name`, `Memo/Description`, `Account`, `Split`, `Amount`, `Debit`, and `Credit`.
@@ -39,20 +51,21 @@ QuickBooks rows import with the QBO transaction type and account name preserved.
 
 ## Accounting Assumptions
 
-This MVP uses a fixed S-corp-friendly chart of accounts and derives reports from categorized bank transactions. Money received is positive and money spent is negative. P&L includes income and expense accounts for the selected calendar year. The balance sheet includes opening balances, categorized cash activity through year-end, liabilities and equity activity, shareholder contributions, shareholder distributions, and current-year net income.
+This MVP uses a fixed S-corp-friendly chart of accounts and derives reports from categorized bank transactions. Money received is positive and money spent is negative. P&L includes income and expense accounts for the selected calendar year. The balance sheet includes opening balances, checking and savings activity, credit card liability activity, other liabilities and equity activity, shareholder contributions, shareholder distributions, and current-year net income.
 
-Opening balances are important. Enter beginning-of-year balances for bank/cash, liabilities, and equity in Settings so the balance sheet can reconcile.
+Opening balances are important. Enter beginning-of-year balances for checking, savings, credit cards, other liabilities, and equity in Settings so the balance sheet can reconcile.
 
 ## Year-End Workflow
 
-1. Import bank CSVs for the tax year.
+1. Import bank and credit card CSVs for the tax year, selecting the correct source account each time.
 2. Optionally import QuickBooks Online Transaction Detail or General Ledger CSV exports and map QBO account names.
 3. Review validation messages and import only valid rows.
 4. Categorize every transaction in the Transactions view.
-5. Enter opening balance sheet balances in Settings.
-6. Verify the reports show zero uncategorized transactions.
-7. Check that the balance sheet balance check is acceptable.
-8. Export P&L and balance sheet CSVs for your accountant.
+5. Match both sides of transfers between checking, savings, and credit card accounts.
+6. Enter opening balance sheet balances in Settings.
+7. Verify the reports show zero uncategorized transactions and no unmatched transfers.
+8. Check that the balance sheet balance check is acceptable.
+9. Export P&L and balance sheet CSVs for your accountant.
 
 ## MVP Limits
 

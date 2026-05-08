@@ -6,6 +6,7 @@ import type {
   ReportRow,
   Transaction,
 } from './types';
+import { defaultSourceAccountId, transferAccountId } from './accounts';
 
 const cents = (value: number) => Math.round(value * 100) / 100;
 
@@ -48,7 +49,7 @@ const rowsFor = (
   predicate: (transaction: Transaction) => boolean,
 ): ReportRow[] =>
   accounts
-    .filter((account) => account.type === type)
+    .filter((account) => account.type === type && !account.sourceAccountType)
     .map((account) => ({
       accountId: account.id,
       accountName: account.name,
@@ -63,6 +64,59 @@ const rowsFor = (
     }))
     .filter((row) => row.amount !== 0);
 
+const sourceAccountAmount = (transaction: Transaction, sourceAccount: Account) => {
+  if (sourceAccount.sourceAccountType === 'credit-card') {
+    return -transaction.amount;
+  }
+
+  return transaction.amount;
+};
+
+const sourceAccountRowsFor = (
+  accounts: Account[],
+  transactions: Transaction[],
+  type: Account['type'],
+): ReportRow[] =>
+  accounts
+    .filter((account) => account.type === type && account.sourceAccountType)
+    .map((account) => ({
+      accountId: account.id,
+      accountName: account.name,
+      amount: cents(
+        transactions
+          .filter(
+            (transaction) =>
+              (transaction.sourceAccountId ?? defaultSourceAccountId) === account.id,
+          )
+          .reduce(
+            (sum, transaction) => sum + sourceAccountAmount(transaction, account),
+            0,
+          ),
+      ),
+    }))
+    .filter((row) => row.amount !== 0);
+
+const isValidTransferMatch = (
+  transaction: Transaction,
+  transferGroups: Map<string, Transaction[]>,
+) => {
+  if (!transaction.transferMatchId) {
+    return false;
+  }
+
+  const group = transferGroups.get(transaction.transferMatchId) ?? [];
+  if (group.length !== 2) {
+    return false;
+  }
+
+  const [first, second] = group;
+  return (
+    cents(first.amount + second.amount) === 0 &&
+    (first.sourceAccountId ?? defaultSourceAccountId) !==
+      (second.sourceAccountId ?? defaultSourceAccountId)
+  );
+};
+
 export const buildProfitAndLossReport = (
   transactions: Transaction[],
   accounts: Account[],
@@ -72,8 +126,11 @@ export const buildProfitAndLossReport = (
   const selectedYearTransactions = transactions.filter((transaction) =>
     inSelectedYear(transaction, year, settings.taxYearStartMonth),
   );
-  const revenue = rowsFor(accounts, selectedYearTransactions, 'income', () => true);
-  const expenses = rowsFor(accounts, selectedYearTransactions, 'expense', () => true);
+  const reportableTransactions = selectedYearTransactions.filter(
+    (transaction) => transaction.accountId !== transferAccountId,
+  );
+  const revenue = rowsFor(accounts, reportableTransactions, 'income', () => true);
+  const expenses = rowsFor(accounts, reportableTransactions, 'expense', () => true);
   const uncategorizedTransactions = selectedYearTransactions.filter(
     (transaction) => !transaction.accountId,
   );
@@ -134,29 +191,17 @@ export const buildBalanceSheetReport = (
   const selectedYearTransactions = transactions.filter((transaction) =>
     inSelectedYear(transaction, year, settings.taxYearStartMonth),
   );
-  const bankAccount = accounts.find((account) => account.id === 'bank-cash');
-  // Cash includes uncategorized rows: the money still hit the bank. Any
-  // resulting imbalance shows up in balanceCheck and tells the user there are
-  // rows left to categorize.
-  const cashActivity = cents(
-    datedTransactions.reduce((sum, transaction) => sum + transaction.amount, 0),
-  );
   const assets = addOpeningBalances(
-    bankAccount && cashActivity !== 0
-      ? [
-          {
-            accountId: bankAccount.id,
-            accountName: bankAccount.name,
-            amount: cashActivity,
-          },
-        ]
-      : [],
+    sourceAccountRowsFor(accounts, datedTransactions, 'asset'),
     accounts,
     settings,
     'asset',
   );
   const liabilities = addOpeningBalances(
-    rowsFor(accounts, datedTransactions, 'liability', () => true),
+    [
+      ...sourceAccountRowsFor(accounts, datedTransactions, 'liability'),
+      ...rowsFor(accounts, datedTransactions, 'liability', () => true),
+    ],
     accounts,
     settings,
     'liability',
@@ -173,6 +218,21 @@ export const buildBalanceSheetReport = (
   // would otherwise produce a non-zero balanceCheck without any in-app warning.
   const uncategorizedTransactions = datedTransactions.filter(
     (transaction) => !transaction.accountId,
+  );
+  const transferGroups = datedTransactions
+    .filter(
+      (transaction) =>
+        transaction.accountId === transferAccountId && transaction.transferMatchId,
+    )
+    .reduce((groups, transaction) => {
+      const transferMatchId = transaction.transferMatchId as string;
+      groups.set(transferMatchId, [...(groups.get(transferMatchId) ?? []), transaction]);
+      return groups;
+    }, new Map<string, Transaction[]>());
+  const unmatchedTransfers = datedTransactions.filter(
+    (transaction) =>
+      transaction.accountId === transferAccountId &&
+      !isValidTransferMatch(transaction, transferGroups),
   );
 
   if (profitAndLoss.netIncome !== 0) {
@@ -197,6 +257,10 @@ export const buildBalanceSheetReport = (
       uncategorizedTransactions.reduce((sum, transaction) => sum + transaction.amount, 0),
     ),
     uncategorizedCount: uncategorizedTransactions.length,
+    unmatchedTransferTotal: cents(
+      unmatchedTransfers.reduce((sum, transaction) => sum + transaction.amount, 0),
+    ),
+    unmatchedTransferCount: unmatchedTransfers.length,
     totalAssets,
     totalLiabilities,
     totalEquity,
