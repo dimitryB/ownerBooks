@@ -1,4 +1,8 @@
 import type {
+  CategorizationMode,
+  CategorizationSettings,
+  CategoryRule,
+  CategoryRuleAmountSign,
   CompanySettings,
   CustomAccount,
   CustomAccountType,
@@ -18,6 +22,17 @@ export const defaultSettings: CompanySettings = {
   openingBalances: {},
   accountNameOverrides: {},
   customAccounts: [],
+  categorization: {
+    mode: 'auto-learned-rules',
+    learnFromManualSelections: true,
+    ollamaEnabled: false,
+    ollamaUrl: 'http://localhost:11434',
+    ollamaModel: '',
+    ollamaBatchSize: 25,
+    ruleAutoApplyConfidence: 0.9,
+    llmAutoApplyConfidence: 0.92,
+  },
+  categoryRules: [],
 };
 
 type StoreName = 'transactions' | 'importBatches' | 'settings';
@@ -40,6 +55,83 @@ const normalizeCustomAccounts = (
       name: account.name.trim() || 'Untitled Account',
     }));
 
+const categorizationModes: CategorizationMode[] = [
+  'suggest-only',
+  'auto-learned-rules',
+  'auto-high-confidence',
+];
+
+const amountSigns: CategoryRuleAmountSign[] = ['any', 'positive', 'negative'];
+
+const normalizeConfidence = (value: unknown, fallback: number) => {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return fallback;
+  }
+
+  return Math.min(1, Math.max(0, number));
+};
+
+const normalizeCategorizationSettings = (
+  settings: Partial<CategorizationSettings> | undefined,
+): CategorizationSettings => ({
+  mode: categorizationModes.includes(settings?.mode as CategorizationMode)
+    ? (settings?.mode as CategorizationMode)
+    : defaultSettings.categorization.mode,
+  learnFromManualSelections:
+    settings?.learnFromManualSelections ??
+    defaultSettings.categorization.learnFromManualSelections,
+  ollamaEnabled:
+    settings?.ollamaEnabled ?? defaultSettings.categorization.ollamaEnabled,
+  ollamaUrl:
+    settings?.ollamaUrl?.trim() || defaultSettings.categorization.ollamaUrl,
+  ollamaModel:
+    settings?.ollamaModel?.trim() || defaultSettings.categorization.ollamaModel,
+  ollamaBatchSize: Math.min(
+    100,
+    Math.max(
+      1,
+      Math.round(
+        Number(settings?.ollamaBatchSize) ||
+          defaultSettings.categorization.ollamaBatchSize,
+      ),
+    ),
+  ),
+  ruleAutoApplyConfidence: normalizeConfidence(
+    settings?.ruleAutoApplyConfidence,
+    defaultSettings.categorization.ruleAutoApplyConfidence,
+  ),
+  llmAutoApplyConfidence: normalizeConfidence(
+    settings?.llmAutoApplyConfidence,
+    defaultSettings.categorization.llmAutoApplyConfidence,
+  ),
+});
+
+const normalizeCategoryRules = (
+  categoryRules: CategoryRule[] | undefined,
+): CategoryRule[] =>
+  (categoryRules ?? [])
+    .filter(
+      (rule) =>
+        rule.id.trim() !== '' &&
+        rule.pattern.trim() !== '' &&
+        rule.accountId.trim() !== '' &&
+        amountSigns.includes(rule.amountSign),
+    )
+    .map((rule) => ({
+      ...rule,
+      id: rule.id.trim(),
+      pattern: rule.pattern.trim(),
+      accountId: rule.accountId.trim(),
+      amountSign: rule.amountSign,
+      sourceAccountId: rule.sourceAccountId?.trim() || undefined,
+      enabled: rule.enabled ?? true,
+      confidence: normalizeConfidence(rule.confidence, 0.95),
+      useCount: Math.max(0, Math.round(Number(rule.useCount) || 0)),
+      createdAt: rule.createdAt || new Date().toISOString(),
+      updatedAt: rule.updatedAt || new Date().toISOString(),
+    }));
+
 const normalizeSettings = (
   settings: Partial<CompanySettings> | undefined,
 ): CompanySettings => ({
@@ -49,6 +141,8 @@ const normalizeSettings = (
   openingBalances: settings?.openingBalances ?? {},
   accountNameOverrides: settings?.accountNameOverrides ?? {},
   customAccounts: normalizeCustomAccounts(settings?.customAccounts),
+  categorization: normalizeCategorizationSettings(settings?.categorization),
+  categoryRules: normalizeCategoryRules(settings?.categoryRules),
 });
 
 const openDatabase = (): Promise<IDBDatabase> =>

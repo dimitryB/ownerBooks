@@ -69,6 +69,19 @@ export default function TransactionsTable({
   const sourceAccountName = (sourceAccountId: string | undefined) =>
     accountById.get(sourceAccountId ?? defaultSourceAccountId)?.name ?? 'Checking';
 
+  const categorizationLabel = (transaction: Transaction) => {
+    if (!transaction.accountId || !transaction.categorizationSource) {
+      return '—';
+    }
+
+    const confidence =
+      transaction.categorizationConfidence !== undefined
+        ? ` · ${Math.round(transaction.categorizationConfidence * 100)}%`
+        : '';
+
+    return `${transaction.categorizationSource}${confidence}`;
+  };
+
   const transferCounterpartId = (transaction: Transaction) =>
     transaction.transferMatchId
       ? transactions.find(
@@ -143,6 +156,7 @@ export default function TransactionsTable({
               <th>Description</th>
               <th className="amount">Amount</th>
               <th>Account</th>
+              <th>Categorized by</th>
               <th>Transfer match</th>
               <th>Source</th>
               <th>External</th>
@@ -176,6 +190,9 @@ export default function TransactionsTable({
                       </option>
                     ))}
                   </select>
+                </td>
+                <td title={transaction.categorizationReason}>
+                  {categorizationLabel(transaction)}
                 </td>
                 <td>
                   {transaction.accountId === transferAccountId ? (
@@ -213,7 +230,7 @@ export default function TransactionsTable({
             ))}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={9}>No transactions match the current filters.</td>
+                <td colSpan={10}>No transactions match the current filters.</td>
               </tr>
             )}
           </tbody>

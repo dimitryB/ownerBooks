@@ -3,10 +3,14 @@ import {
   accountTypeLabels,
   accounts as predefinedAccounts,
   balanceSheetAccountsFor,
+  categorizationAccountsFor,
   customAccountTypes,
+  sourceAccountsFor,
 } from '../domain/accounts';
 import type {
   Account,
+  CategorizationSettings,
+  CategoryRule,
   CompanySettings,
   CustomAccount,
   CustomAccountType,
@@ -48,6 +52,8 @@ export default function Settings({ accounts, settings, onSave }: SettingsProps) 
   const [newAccountType, setNewAccountType] =
     useState<CustomAccountType>('expense');
   const balanceSheetAccounts = balanceSheetAccountsFor(accounts);
+  const categorizationAccounts = categorizationAccountsFor(accounts);
+  const sourceAccounts = sourceAccountsFor(accounts);
 
   const update = (next: CompanySettings) => {
     void onSave(next);
@@ -132,6 +138,34 @@ export default function Settings({ accounts, settings, onSave }: SettingsProps) 
     setNewAccountName('');
   };
 
+  const updateCategorization = (next: Partial<CategorizationSettings>) => {
+    update({
+      ...settings,
+      categorization: {
+        ...settings.categorization,
+        ...next,
+      },
+    });
+  };
+
+  const updateRule = (ruleId: string, next: Partial<CategoryRule>) => {
+    update({
+      ...settings,
+      categoryRules: settings.categoryRules.map((rule) =>
+        rule.id === ruleId
+          ? { ...rule, ...next, updatedAt: new Date().toISOString() }
+          : rule,
+      ),
+    });
+  };
+
+  const deleteRule = (ruleId: string) => {
+    update({
+      ...settings,
+      categoryRules: settings.categoryRules.filter((rule) => rule.id !== ruleId),
+    });
+  };
+
   return (
     <section className="card">
       <h2>Settings</h2>
@@ -168,6 +202,218 @@ export default function Settings({ accounts, settings, onSave }: SettingsProps) 
           </select>
         </label>
       </div>
+      <h3>Automatic Categorization</h3>
+      <p>
+        Learned rules stay in this browser. When Ollama is enabled, this app
+        calls your configured Ollama server directly from the browser.
+      </p>
+      <div className="settings-grid">
+        <label className="field">
+          Automation mode
+          <select
+            value={settings.categorization.mode}
+            onChange={(event) =>
+              updateCategorization({
+                mode: event.target.value as CategorizationSettings['mode'],
+              })
+            }
+          >
+            <option value="suggest-only">Suggest only</option>
+            <option value="auto-learned-rules">Auto-apply learned rules</option>
+            <option value="auto-high-confidence">
+              Auto-apply high confidence rules and LLM
+            </option>
+          </select>
+        </label>
+        <label className="field">
+          Rule auto-apply confidence
+          <input
+            type="number"
+            min="0"
+            max="1"
+            step="0.01"
+            value={settings.categorization.ruleAutoApplyConfidence}
+            onChange={(event) =>
+              updateCategorization({
+                ruleAutoApplyConfidence: Number(event.target.value) || 0,
+              })
+            }
+          />
+        </label>
+        <label className="field">
+          LLM auto-apply confidence
+          <input
+            type="number"
+            min="0"
+            max="1"
+            step="0.01"
+            value={settings.categorization.llmAutoApplyConfidence}
+            onChange={(event) =>
+              updateCategorization({
+                llmAutoApplyConfidence: Number(event.target.value) || 0,
+              })
+            }
+          />
+        </label>
+        <label className="checkbox-field">
+          <input
+            type="checkbox"
+            checked={settings.categorization.learnFromManualSelections}
+            onChange={(event) =>
+              updateCategorization({
+                learnFromManualSelections: event.target.checked,
+              })
+            }
+          />
+          Learn rules from manual selections
+        </label>
+        <label className="checkbox-field">
+          <input
+            type="checkbox"
+            checked={settings.categorization.ollamaEnabled}
+            onChange={(event) =>
+              updateCategorization({ ollamaEnabled: event.target.checked })
+            }
+          />
+          Enable Ollama suggestions
+        </label>
+        <label className="field">
+          Ollama URL
+          <input
+            value={settings.categorization.ollamaUrl}
+            onChange={(event) =>
+              updateCategorization({ ollamaUrl: event.target.value })
+            }
+            placeholder="http://ollama-host:11434"
+          />
+        </label>
+        <label className="field">
+          Ollama model
+          <input
+            value={settings.categorization.ollamaModel}
+            onChange={(event) =>
+              updateCategorization({ ollamaModel: event.target.value })
+            }
+            placeholder="llama3.1"
+          />
+        </label>
+        <label className="field">
+          Ollama batch size
+          <input
+            type="number"
+            min="1"
+            max="100"
+            step="1"
+            value={settings.categorization.ollamaBatchSize}
+            onChange={(event) =>
+              updateCategorization({
+                ollamaBatchSize: Number(event.target.value) || 1,
+              })
+            }
+          />
+        </label>
+      </div>
+      <h4>Learned Rules</h4>
+      {settings.categoryRules.length === 0 ? (
+        <p className="hint">
+          No learned rules yet. Categorize a transaction manually or accept an
+          Ollama suggestion to create one.
+        </p>
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Enabled</th>
+                <th>Pattern</th>
+                <th>Account</th>
+                <th>Amount sign</th>
+                <th>Source account</th>
+                <th>Uses</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {settings.categoryRules.map((rule) => (
+                <tr key={rule.id}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      checked={rule.enabled}
+                      onChange={(event) =>
+                        updateRule(rule.id, { enabled: event.target.checked })
+                      }
+                    />
+                  </td>
+                  <td>
+                    <input
+                      value={rule.pattern}
+                      onChange={(event) =>
+                        updateRule(rule.id, { pattern: event.target.value })
+                      }
+                    />
+                  </td>
+                  <td>
+                    <select
+                      value={rule.accountId}
+                      onChange={(event) =>
+                        updateRule(rule.id, { accountId: event.target.value })
+                      }
+                    >
+                      {categorizationAccounts.map((account) => (
+                        <option value={account.id} key={account.id}>
+                          {account.name}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <select
+                      value={rule.amountSign}
+                      onChange={(event) =>
+                        updateRule(rule.id, {
+                          amountSign: event.target.value as CategoryRule['amountSign'],
+                        })
+                      }
+                    >
+                      <option value="any">Any</option>
+                      <option value="positive">Positive</option>
+                      <option value="negative">Negative</option>
+                    </select>
+                  </td>
+                  <td>
+                    <select
+                      value={rule.sourceAccountId ?? ''}
+                      onChange={(event) =>
+                        updateRule(rule.id, {
+                          sourceAccountId: event.target.value || undefined,
+                        })
+                      }
+                    >
+                      <option value="">Any source</option>
+                      {sourceAccounts.map((account) => (
+                        <option value={account.id} key={account.id}>
+                          {account.name}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>{rule.useCount}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => deleteRule(rule.id)}
+                    >
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       <h3>Chart of Accounts</h3>
       <p>
         Rename predefined accounts or add new categorization accounts. Account

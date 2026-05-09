@@ -49,6 +49,10 @@ export interface Transaction {
   transferMatchId?: string;
   externalAccountName?: string;
   externalType?: string;
+  categorizationSource?: CategorizationSource;
+  categorizationConfidence?: number;
+  categorizationReason?: string;
+  categoryRuleId?: string;
   raw: Record<string, string>;
   createdAt: string;
   updatedAt: string;
@@ -67,6 +71,56 @@ export interface CompanySettings {
   openingBalances: Record<string, number>;
   accountNameOverrides: Record<string, string>;
   customAccounts: CustomAccount[];
+  categorization: CategorizationSettings;
+  categoryRules: CategoryRule[];
+}
+
+export type CategorizationSource =
+  | 'manual'
+  | 'import-mapping'
+  | 'learned-rule'
+  | 'llm';
+
+export type CategorizationMode =
+  | 'suggest-only'
+  | 'auto-learned-rules'
+  | 'auto-high-confidence';
+
+export type CategoryRuleAmountSign = 'any' | 'positive' | 'negative';
+
+export interface CategorizationSettings {
+  mode: CategorizationMode;
+  learnFromManualSelections: boolean;
+  ollamaEnabled: boolean;
+  ollamaUrl: string;
+  ollamaModel: string;
+  ollamaBatchSize: number;
+  ruleAutoApplyConfidence: number;
+  llmAutoApplyConfidence: number;
+}
+
+export interface CategoryRule {
+  id: string;
+  pattern: string;
+  accountId: string;
+  amountSign: CategoryRuleAmountSign;
+  sourceAccountId?: string;
+  enabled: boolean;
+  confidence: number;
+  useCount: number;
+  createdFromTransactionId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CategorizationSuggestion {
+  transactionId: string;
+  accountId: string;
+  confidence: number;
+  source: Extract<CategorizationSource, 'learned-rule' | 'llm'>;
+  reason: string;
+  ruleId?: string;
+  suggestedRulePattern?: string;
 }
 
 export interface FiscalYearFilter {

@@ -1,10 +1,24 @@
 import { useEffect, useMemo, useState } from 'react';
+import CategorizationReview from './components/CategorizationReview';
 import CsvImport from './components/CsvImport';
 import Reports from './components/Reports';
 import Settings from './components/Settings';
 import TransactionsTable from './components/TransactionsTable';
 import { buildAccounts, transferAccountId } from './domain/accounts';
-import type { CompanySettings, ImportBatch, Transaction } from './domain/types';
+import {
+  categorizeTransaction,
+  learnCategoryRule,
+  shouldAutoApplySuggestion,
+  suggestCategoriesFromRules,
+  suggestCategoryFromRules,
+} from './domain/categorization';
+import type {
+  CategorizationSuggestion,
+  CompanySettings,
+  ImportBatch,
+  Transaction,
+} from './domain/types';
+import { suggestCategoriesWithOllama } from './lib/ollama';
 import {
   defaultSettings,
   loadSettings,
@@ -12,7 +26,6 @@ import {
   saveImport,
   saveSettings,
   saveTransactions,
-  updateTransactionAccount,
 } from './lib/storage';
 
 type Tab = 'import' | 'transactions' | 'reports' | 'settings';
@@ -30,7 +43,22 @@ export default function App() {
   const [settings, setSettings] = useState<CompanySettings>(defaultSettings);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [categorizationSuggestions, setCategorizationSuggestions] = useState<
+    Record<string, CategorizationSuggestion>
+  >({});
+  const [categorizationBusy, setCategorizationBusy] = useState(false);
+  const [categorizationStatus, setCategorizationStatus] = useState('');
   const chartAccounts = useMemo(() => buildAccounts(settings), [settings]);
+  const reviewSuggestions = useMemo(
+    () =>
+      Object.values(categorizationSuggestions).filter((suggestion) =>
+        transactions.some(
+          (transaction) =>
+            transaction.id === suggestion.transactionId && !transaction.accountId,
+        ),
+      ),
+    [categorizationSuggestions, transactions],
+  );
 
   useEffect(() => {
     const load = async () => {
@@ -60,12 +88,119 @@ export default function App() {
     setActiveTab('transactions');
   };
 
+  const mergeTransactionUpdates = (updates: Transaction[]) => {
+    const updatesById = new Map(updates.map((transaction) => [transaction.id, transaction]));
+    setTransactions((current) =>
+      current.map((transaction) => updatesById.get(transaction.id) ?? transaction),
+    );
+    setCategorizationSuggestions((current) => {
+      const next = { ...current };
+      updates.forEach((transaction) => {
+        delete next[transaction.id];
+      });
+      return next;
+    });
+  };
+
+  const settingsWithLearnedRule = (
+    baseSettings: CompanySettings,
+    transaction: Transaction,
+    accountId: string | undefined,
+    now: string,
+    suggestion?: CategorizationSuggestion,
+  ): CompanySettings => {
+    if (
+      !accountId ||
+      !baseSettings.categorization.learnFromManualSelections ||
+      accountId === transferAccountId
+    ) {
+      return baseSettings;
+    }
+
+    return {
+      ...baseSettings,
+      categoryRules: learnCategoryRule(
+        baseSettings.categoryRules,
+        transaction,
+        accountId,
+        chartAccounts,
+        now,
+        suggestion?.suggestedRulePattern,
+      ),
+    };
+  };
+
+  const similarRuleUpdates = (
+    accountId: string | undefined,
+    updatedTransactionId: string,
+    nextSettings: CompanySettings,
+    now: string,
+  ) => {
+    if (!accountId || nextSettings.categorization.mode === 'suggest-only') {
+      return [];
+    }
+
+    return transactions
+      .filter(
+        (transaction) =>
+          transaction.id !== updatedTransactionId && !transaction.accountId,
+      )
+      .map((transaction) => ({
+        transaction,
+        suggestion: suggestCategoryFromRules(
+          transaction,
+          chartAccounts,
+          nextSettings.categoryRules,
+        ),
+      }))
+      .filter(
+        (
+          item,
+        ): item is {
+          transaction: Transaction;
+          suggestion: CategorizationSuggestion;
+        } =>
+          item.suggestion !== undefined &&
+          item.suggestion.accountId === accountId &&
+          shouldAutoApplySuggestion(item.suggestion, nextSettings.categorization),
+      )
+      .map(({ transaction, suggestion }) =>
+        categorizeTransaction(
+          transaction,
+          suggestion.accountId,
+          suggestion.source,
+          now,
+          suggestion,
+        ),
+      );
+  };
+
   const handleAccountChange = async (
     id: string,
     accountId: string | undefined,
   ) => {
+    const now = new Date().toISOString();
+    const existing = transactions.find((transaction) => transaction.id === id);
+    if (!existing) {
+      return;
+    }
+
+    const nextSettings = settingsWithLearnedRule(
+      settings,
+      existing,
+      accountId,
+      now,
+      categorizationSuggestions[id],
+    );
+    const mainUpdate = categorizeTransaction(
+      existing,
+      accountId,
+      'manual',
+      now,
+      categorizationSuggestions[id],
+    );
+
     if (accountId !== transferAccountId) {
-      const existing = transactions.find((transaction) => transaction.id === id);
       const matched = existing?.transferMatchId
         ? transactions.find(
             (transaction) =>
@@ -75,39 +210,211 @@ export default function App() {
         : undefined;
 
       if (existing?.transferMatchId) {
-        const now = new Date().toISOString();
         const updates = [
           {
-            ...existing,
-            accountId,
+            ...mainUpdate,
             transferMatchId: undefined,
-            updatedAt: now,
           },
           ...(matched
             ? [{ ...matched, transferMatchId: undefined, updatedAt: now }]
             : []),
+          ...similarRuleUpdates(accountId, id, nextSettings, now),
         ];
         await saveTransactions(updates);
-        setTransactions((current) =>
-          current.map((transaction) => {
-            const update = updates.find((candidate) => candidate.id === transaction.id);
-            return update ?? transaction;
-          }),
-        );
+        if (nextSettings !== settings) {
+          setSettings(nextSettings);
+          await saveSettings(nextSettings);
+        }
+        mergeTransactionUpdates(updates);
         return;
       }
     }
 
-    const updated = await updateTransactionAccount(id, accountId);
-    if (!updated) {
+    const updates = [
+      mainUpdate,
+      ...similarRuleUpdates(accountId, id, nextSettings, now),
+    ];
+    await saveTransactions(updates);
+    if (nextSettings !== settings) {
+      setSettings(nextSettings);
+      await saveSettings(nextSettings);
+    }
+    mergeTransactionUpdates(updates);
+  };
+
+  const applyCategorizationSuggestions = async (
+    suggestions: CategorizationSuggestion[],
+    learnAcceptedSuggestions: boolean,
+  ) => {
+    if (suggestions.length === 0) {
       return;
     }
 
-    setTransactions((current) =>
-      current.map((transaction) =>
-        transaction.id === id ? updated : transaction,
-      ),
+    const now = new Date().toISOString();
+    const transactionById = new Map(
+      transactions.map((transaction) => [transaction.id, transaction]),
     );
+    let nextSettings = settings;
+    const updates = suggestions
+      .map((suggestion) => {
+        const transaction = transactionById.get(suggestion.transactionId);
+        if (!transaction || transaction.accountId) {
+          return undefined;
+        }
+
+        if (learnAcceptedSuggestions) {
+          nextSettings = settingsWithLearnedRule(
+            nextSettings,
+            transaction,
+            suggestion.accountId,
+            now,
+            suggestion,
+          );
+        }
+
+        return categorizeTransaction(
+          transaction,
+          suggestion.accountId,
+          suggestion.source,
+          now,
+          suggestion,
+        );
+      })
+      .filter((transaction): transaction is Transaction => transaction !== undefined);
+    const updatedIds = new Set(updates.map((transaction) => transaction.id));
+    const learnedRuleUpdates =
+      learnAcceptedSuggestions && nextSettings.categorization.mode !== 'suggest-only'
+        ? transactions
+            .filter(
+              (transaction) =>
+                !transaction.accountId && !updatedIds.has(transaction.id),
+            )
+            .map((transaction) => ({
+              transaction,
+              suggestion: suggestCategoryFromRules(
+                transaction,
+                chartAccounts,
+                nextSettings.categoryRules,
+              ),
+            }))
+            .filter(
+              (
+                item,
+              ): item is {
+                transaction: Transaction;
+                suggestion: CategorizationSuggestion;
+              } =>
+                item.suggestion !== undefined &&
+                shouldAutoApplySuggestion(
+                  item.suggestion,
+                  nextSettings.categorization,
+                ),
+            )
+            .map(({ transaction, suggestion }) =>
+              categorizeTransaction(
+                transaction,
+                suggestion.accountId,
+                suggestion.source,
+                now,
+                suggestion,
+              ),
+            )
+        : [];
+    const allUpdates = [...updates, ...learnedRuleUpdates];
+
+    if (allUpdates.length === 0) {
+      return;
+    }
+
+    await saveTransactions(allUpdates);
+    if (nextSettings !== settings) {
+      setSettings(nextSettings);
+      await saveSettings(nextSettings);
+    }
+    mergeTransactionUpdates(allUpdates);
+  };
+
+  const handleSuggestCategories = async () => {
+    setCategorizationBusy(true);
+    setCategorizationStatus('');
+
+    try {
+      const uncategorized = transactions.filter((transaction) => !transaction.accountId);
+      const ruleSuggestions = suggestCategoriesFromRules(
+        uncategorized,
+        chartAccounts,
+        settings.categoryRules,
+      );
+      const ruleSuggestionIds = new Set(
+        ruleSuggestions.map((suggestion) => suggestion.transactionId),
+      );
+      const ollamaCandidates = uncategorized.filter(
+        (transaction) => !ruleSuggestionIds.has(transaction.id),
+      );
+      const llmSuggestions = await suggestCategoriesWithOllama(
+        ollamaCandidates,
+        chartAccounts,
+        settings.categorization,
+      );
+      const allSuggestions = [...ruleSuggestions, ...llmSuggestions];
+      const autoApply = allSuggestions.filter((suggestion) =>
+        shouldAutoApplySuggestion(suggestion, settings.categorization),
+      );
+      const review = allSuggestions.filter(
+        (suggestion) =>
+          !autoApply.some(
+            (applied) => applied.transactionId === suggestion.transactionId,
+          ),
+      );
+
+      await applyCategorizationSuggestions(autoApply, false);
+      setCategorizationSuggestions((current) => {
+        const next = { ...current };
+        review.forEach((suggestion) => {
+          next[suggestion.transactionId] = suggestion;
+        });
+        return next;
+      });
+      setCategorizationStatus(
+        [
+          autoApply.length
+            ? `Applied ${autoApply.length} high-confidence suggestion(s).`
+            : '',
+          review.length ? `Review ${review.length} suggestion(s).` : '',
+          allSuggestions.length === 0
+            ? 'No suggestions found. Check learned rules or Ollama settings.'
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
+      );
+    } catch (caught) {
+      setCategorizationStatus(
+        caught instanceof Error
+          ? caught.message
+          : 'Unable to generate categorization suggestions.',
+      );
+    } finally {
+      setCategorizationBusy(false);
+    }
+  };
+
+  const handleApplySuggestion = async (
+    suggestion: CategorizationSuggestion,
+  ) => {
+    await applyCategorizationSuggestions([suggestion], true);
+  };
+
+  const handleApplyAllSuggestions = async () => {
+    await applyCategorizationSuggestions(reviewSuggestions, true);
+  };
+
+  const handleRejectSuggestion = (transactionId: string) => {
+    setCategorizationSuggestions((current) => {
+      const next = { ...current };
+      delete next[transactionId];
+      return next;
+    });
   };
 
   const handleTransferMatch = async (
@@ -180,16 +487,12 @@ export default function App() {
           }
         : undefined,
       {
-        ...transaction,
-        accountId: transferAccountId,
+        ...categorizeTransaction(transaction, transferAccountId, 'manual', now),
         transferMatchId,
-        updatedAt: now,
       },
       {
-        ...match,
-        accountId: transferAccountId,
+        ...categorizeTransaction(match, transferAccountId, 'manual', now),
         transferMatchId,
-        updatedAt: now,
       },
     ].forEach((update) => {
       if (update) {
@@ -247,15 +550,32 @@ export default function App() {
       {!loading && !error && (
         <>
           {activeTab === 'import' && (
-            <CsvImport accounts={chartAccounts} onImport={handleImport} />
+            <CsvImport
+              accounts={chartAccounts}
+              settings={settings}
+              onImport={handleImport}
+            />
           )}
           {activeTab === 'transactions' && (
-            <TransactionsTable
-              accounts={chartAccounts}
-              transactions={transactions}
-              onAccountChange={handleAccountChange}
-              onTransferMatch={handleTransferMatch}
-            />
+            <>
+              <CategorizationReview
+                accounts={chartAccounts}
+                transactions={transactions}
+                suggestions={reviewSuggestions}
+                busy={categorizationBusy}
+                status={categorizationStatus}
+                onSuggest={handleSuggestCategories}
+                onApplySuggestion={handleApplySuggestion}
+                onApplyAllSuggestions={handleApplyAllSuggestions}
+                onRejectSuggestion={handleRejectSuggestion}
+              />
+              <TransactionsTable
+                accounts={chartAccounts}
+                transactions={transactions}
+                onAccountChange={handleAccountChange}
+                onTransferMatch={handleTransferMatch}
+              />
+            </>
           )}
           {activeTab === 'reports' && (
             <Reports

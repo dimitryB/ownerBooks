@@ -14,6 +14,17 @@ const settings: CompanySettings = {
   openingBalances: {},
   accountNameOverrides: {},
   customAccounts: [],
+  categorization: {
+    mode: 'auto-learned-rules',
+    learnFromManualSelections: true,
+    ollamaEnabled: false,
+    ollamaUrl: 'http://localhost:11434',
+    ollamaModel: '',
+    ollamaBatchSize: 25,
+    ruleAutoApplyConfidence: 0.9,
+    llmAutoApplyConfidence: 0.92,
+  },
+  categoryRules: [],
 };
 
 describe('buildAccounts', () => {

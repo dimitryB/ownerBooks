@@ -6,7 +6,9 @@ import {
 } from '../domain/accounts';
 import type {
   Account,
+  CategorizationSuggestion,
   ColumnMapping,
+  CompanySettings,
   ImportBatch,
   Transaction,
 } from '../domain/types';
@@ -21,9 +23,15 @@ import {
   normalizeQuickBooksRows,
   type QuickBooksMapping,
 } from '../lib/quickbooksImport';
+import {
+  categorizeTransaction,
+  shouldAutoApplySuggestion,
+  suggestCategoryFromRules,
+} from '../domain/categorization';
 
 interface CsvImportProps {
   accounts: Account[];
+  settings: CompanySettings;
   onImport: (batch: ImportBatch, transactions: Transaction[]) => Promise<void>;
 }
 
@@ -32,7 +40,7 @@ const skipQuickBooksRows = '__skip__';
 
 const batchId = (filename: string) => `batch-${Date.now()}-${filename.replace(/\W+/g, '-')}`;
 
-export default function CsvImport({ accounts, onImport }: CsvImportProps) {
+export default function CsvImport({ accounts, settings, onImport }: CsvImportProps) {
   const [mode, setMode] = useState<ImportMode>('bank');
   const [filename, setFilename] = useState('');
   const [csvText, setCsvText] = useState('');
@@ -87,6 +95,86 @@ export default function CsvImport({ accounts, onImport }: CsvImportProps) {
         )
       : preview.rows;
 
+  const accountName = (accountId: string | undefined) =>
+    categorizationAccounts.find((account) => account.id === accountId)?.name;
+
+  const transactionFromRow = (
+    row: (typeof rowsReadyToImport)[number],
+    importBatchId: string,
+    now: string,
+  ): Transaction => {
+    const rowSourceAccountId =
+      mode === 'quickbooks' && row.externalAccountName
+        ? sourceAccountMappings[row.externalAccountName]
+        : sourceAccountId;
+    const mappedAccountId = row.externalAccountName
+      ? accountMappings[row.externalAccountName] || undefined
+      : undefined;
+
+    return {
+      id: stableTransactionId(`${rowSourceAccountId}-${filename}`, row),
+      importBatchId,
+      sourceFile: filename,
+      sourceRow: row.sourceRow,
+      date: row.date,
+      description: row.description,
+      amount: row.amount,
+      sourceAccountId: rowSourceAccountId,
+      accountId: mappedAccountId,
+      categorizationSource: mappedAccountId ? 'import-mapping' : undefined,
+      categorizationConfidence: mappedAccountId ? 1 : undefined,
+      categorizationReason: mappedAccountId
+        ? `Mapped from ${row.externalAccountName}.`
+        : undefined,
+      externalAccountName: row.externalAccountName,
+      externalType: row.externalType,
+      raw: row.raw,
+      createdAt: now,
+      updatedAt: now,
+    };
+  };
+
+  const previewTransactions = rowsReadyToImport.map((row) =>
+    transactionFromRow(row, 'preview', ''),
+  );
+  const previewTransactionByRow = new Map(
+    previewTransactions.map((transaction) => [transaction.sourceRow, transaction]),
+  );
+  const ruleSuggestionEntries = previewTransactions.flatMap((transaction) => {
+    if (transaction.accountId) {
+      return [];
+    }
+
+    const suggestion = suggestCategoryFromRules(
+      transaction,
+      accounts,
+      settings.categoryRules,
+    );
+    return suggestion ? ([[transaction.id, suggestion]] as [string, CategorizationSuggestion][]) : [];
+  });
+  const ruleSuggestionByTransactionId = new Map(ruleSuggestionEntries);
+
+  const previewCategoryLabel = (sourceRow: number) => {
+    const transaction = previewTransactionByRow.get(sourceRow);
+    if (!transaction) {
+      return 'Uncategorized';
+    }
+
+    if (transaction.accountId) {
+      return `${accountName(transaction.accountId) ?? transaction.accountId} (mapped)`;
+    }
+
+    const suggestion = ruleSuggestionByTransactionId.get(transaction.id);
+    if (!suggestion) {
+      return 'Uncategorized';
+    }
+
+    const name = accountName(suggestion.accountId) ?? suggestion.accountId;
+    return shouldAutoApplySuggestion(suggestion, settings.categorization)
+      ? `${name} (auto rule)`
+      : `Suggested: ${name}`;
+  };
+
   const handleFile = async (file: File | undefined) => {
     if (!file) {
       return;
@@ -131,29 +219,27 @@ export default function CsvImport({ accounts, onImport }: CsvImportProps) {
     const now = new Date().toISOString();
     const id = batchId(filename);
     const transactions = rowsReadyToImport.map<Transaction>((row) => {
-      const rowSourceAccountId =
-        mode === 'quickbooks' && row.externalAccountName
-          ? sourceAccountMappings[row.externalAccountName]
-          : sourceAccountId;
+      const transaction = transactionFromRow(row, id, now);
+      if (transaction.accountId) {
+        return transaction;
+      }
 
-      return {
-        id: stableTransactionId(`${rowSourceAccountId}-${filename}`, row),
-        importBatchId: id,
-        sourceFile: filename,
-        sourceRow: row.sourceRow,
-        date: row.date,
-        description: row.description,
-        amount: row.amount,
-        sourceAccountId: rowSourceAccountId,
-        accountId: row.externalAccountName
-          ? accountMappings[row.externalAccountName] || undefined
-          : undefined,
-        externalAccountName: row.externalAccountName,
-        externalType: row.externalType,
-        raw: row.raw,
-        createdAt: now,
-        updatedAt: now,
-      };
+      const suggestion = suggestCategoryFromRules(
+        transaction,
+        accounts,
+        settings.categoryRules,
+      );
+      if (!suggestion || !shouldAutoApplySuggestion(suggestion, settings.categorization)) {
+        return transaction;
+      }
+
+      return categorizeTransaction(
+        transaction,
+        suggestion.accountId,
+        suggestion.source,
+        now,
+        suggestion,
+      );
     });
 
     await onImport(
@@ -217,6 +303,11 @@ export default function CsvImport({ accounts, onImport }: CsvImportProps) {
         {mode === 'quickbooks'
           ? 'QuickBooks exports can contain multiple accounts. Map each QBO account below so only checking, savings, and credit-card source rows are imported.'
           : 'Pick the account this CSV came from. Checking and savings increase assets when amounts are positive. Credit card charges should import as negative amounts; payments should import as positive amounts.'}
+      </p>
+      <p className="hint">
+        Learned category rules are shown in the preview and auto-applied during
+        import when automatic rule mode is enabled. Ollama suggestions can be run
+        from the Transactions tab after import.
       </p>
 
       {parsed.headers.length > 0 && (
@@ -409,12 +500,7 @@ export default function CsvImport({ accounts, onImport }: CsvImportProps) {
                       <td>{row.externalAccountName ?? 'Not provided'}</td>
                     )}
                     <td>
-                      {row.externalAccountName && accountMappings[row.externalAccountName]
-                        ? categorizationAccounts.find(
-                            (account) =>
-                              account.id === accountMappings[row.externalAccountName ?? ''],
-                          )?.name
-                        : 'Uncategorized'}
+                      {previewCategoryLabel(row.sourceRow)}
                     </td>
                   </tr>
                 ))}

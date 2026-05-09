@@ -38,6 +38,11 @@ button:disabled {
   opacity: 0.5;
 }
 
+button.secondary {
+  background: #eaf0fb;
+  color: #263247;
+}
+
 .app-shell {
   margin: 0 auto;
   max-width: 1180px;
@@ -147,6 +152,19 @@ button:disabled {
   min-width: 140px;
 }
 
+.checkbox-field {
+  align-items: center;
+  color: #4e5b70;
+  display: flex;
+  font-size: 0.9rem;
+  font-weight: 700;
+  gap: 0.6rem;
+}
+
+.checkbox-field input {
+  min-height: auto;
+}
+
 input,
 select {
   border: 1px solid #c9d3e3;
@@ -178,6 +196,28 @@ select {
   flex-wrap: wrap;
   gap: 1rem;
   margin: 1rem 0;
+}
+
+.actions-row,
+.inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.actions-row {
+  justify-content: flex-end;
+}
+
+.pill {
+  background: #edf4ff;
+  border-radius: 999px;
+  color: #145df5;
+  display: inline-block;
+  font-size: 0.75rem;
+  font-weight: 800;
+  margin-left: 0.5rem;
+  padding: 0.15rem 0.45rem;
 }
 
 .table-wrap {
