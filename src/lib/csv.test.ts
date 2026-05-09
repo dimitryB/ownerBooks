@@ -32,6 +32,21 @@ describe('normalizeCsvRows', () => {
     expect(preview.rows.map((row) => row.amount)).toEqual([-20.25, 1200.5]);
   });
 
+  it('normalizes checking CSV rows with posting dates', () => {
+    const parsed = parseCsv(
+      'Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #\nDEBIT,05/01/2026,"STANDARD ACH PMNTS INITIAL FEE",-2.50,FEE_TRANSACTION,3409.37,,\nCREDIT,04/16/2026,"ORIG CO NAME:GUIDANT GLOBAL I",7898.80,ACH_CREDIT,9036.87,,',
+    );
+    const preview = normalizeCsvRows(parsed, detectColumns(parsed.headers));
+
+    expect(preview.issues).toEqual([]);
+    expect(preview.rows.map((row) => row.date)).toEqual(['2026-05-01', '2026-04-16']);
+    expect(preview.rows.map((row) => row.description)).toEqual([
+      'STANDARD ACH PMNTS INITIAL FEE',
+      'ORIG CO NAME:GUIDANT GLOBAL I',
+    ]);
+    expect(preview.rows.map((row) => row.amount)).toEqual([-2.5, 7898.8]);
+  });
+
   it('reports invalid dates and blank descriptions', () => {
     const parsed = parseCsv(
       'Date,Description,Amount\n2026-99-01,Consulting,100\n2026-01-02,,25',

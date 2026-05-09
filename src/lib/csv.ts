@@ -9,7 +9,7 @@ import type {
 const normalizeHeader = (header: string) => header.trim().toLowerCase();
 
 const columnHints: Record<keyof ColumnMapping, string[]> = {
-  date: ['date', 'posted date', 'transaction date', 'post date'],
+  date: ['date', 'posted date', 'posting date', 'transaction date', 'post date'],
   description: ['description', 'memo', 'name', 'payee', 'details', 'transaction'],
   amount: ['amount', 'transaction amount', 'net amount'],
   debit: ['debit', 'withdrawal', 'withdrawals', 'spent', 'payment'],
