@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import CsvImport from './components/CsvImport';
 import Reports from './components/Reports';
 import Settings from './components/Settings';
 import TransactionsTable from './components/TransactionsTable';
-import { transferAccountId } from './domain/accounts';
+import { buildAccounts, transferAccountId } from './domain/accounts';
 import type { CompanySettings, ImportBatch, Transaction } from './domain/types';
 import {
   defaultSettings,
@@ -30,6 +30,7 @@ export default function App() {
   const [settings, setSettings] = useState<CompanySettings>(defaultSettings);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const chartAccounts = useMemo(() => buildAccounts(settings), [settings]);
 
   useEffect(() => {
     const load = async () => {
@@ -245,19 +246,30 @@ export default function App() {
       {error && <section className="card warning">{error}</section>}
       {!loading && !error && (
         <>
-          {activeTab === 'import' && <CsvImport onImport={handleImport} />}
+          {activeTab === 'import' && (
+            <CsvImport accounts={chartAccounts} onImport={handleImport} />
+          )}
           {activeTab === 'transactions' && (
             <TransactionsTable
+              accounts={chartAccounts}
               transactions={transactions}
               onAccountChange={handleAccountChange}
               onTransferMatch={handleTransferMatch}
             />
           )}
           {activeTab === 'reports' && (
-            <Reports transactions={transactions} settings={settings} />
+            <Reports
+              accounts={chartAccounts}
+              transactions={transactions}
+              settings={settings}
+            />
           )}
           {activeTab === 'settings' && (
-            <Settings settings={settings} onSave={handleSettingsSave} />
+            <Settings
+              accounts={chartAccounts}
+              settings={settings}
+              onSave={handleSettingsSave}
+            />
           )}
         </>
       )}

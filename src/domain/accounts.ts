@@ -1,4 +1,10 @@
-import type { Account } from './types';
+import type {
+  Account,
+  CustomAccount,
+  CustomAccountType,
+  NormalBalance,
+  ReportSection,
+} from './types';
 
 export const accounts: Account[] = [
   {
@@ -119,17 +125,98 @@ export const accounts: Account[] = [
   },
 ];
 
+const accountTypeDefaults: Record<
+  CustomAccountType,
+  { normalBalance: NormalBalance; reportSection: ReportSection }
+> = {
+  liability: {
+    normalBalance: 'credit',
+    reportSection: 'liabilities',
+  },
+  equity: {
+    normalBalance: 'credit',
+    reportSection: 'equity',
+  },
+  income: {
+    normalBalance: 'credit',
+    reportSection: 'revenue',
+  },
+  expense: {
+    normalBalance: 'debit',
+    reportSection: 'expenses',
+  },
+};
+
+export const customAccountTypes: CustomAccountType[] = [
+  'income',
+  'expense',
+  'liability',
+  'equity',
+];
+
+export const accountTypeLabels: Record<CustomAccountType, string> = {
+  income: 'Income',
+  expense: 'Expense',
+  liability: 'Liability',
+  equity: 'Equity',
+};
+
+interface AccountSettings {
+  accountNameOverrides?: Record<string, string>;
+  customAccounts?: CustomAccount[];
+}
+
+const customAccountToAccount = (customAccount: CustomAccount): Account => {
+  const defaults = accountTypeDefaults[customAccount.type];
+
+  return {
+    id: customAccount.id,
+    name: customAccount.name.trim() || 'Untitled Account',
+    type: customAccount.type,
+    normalBalance: defaults.normalBalance,
+    reportSection: defaults.reportSection,
+  };
+};
+
+export const buildAccounts = (settings: AccountSettings): Account[] => {
+  const usedIds = new Set(accounts.map((account) => account.id));
+  const customizedAccounts = accounts.map((account) => ({
+    ...account,
+    name: settings.accountNameOverrides?.[account.id]?.trim() || account.name,
+  }));
+  const customAccounts = (settings.customAccounts ?? [])
+    .filter((customAccount) => {
+      if (usedIds.has(customAccount.id)) {
+        return false;
+      }
+      usedIds.add(customAccount.id);
+      return true;
+    })
+    .map(customAccountToAccount);
+
+  return [...customizedAccounts, ...customAccounts];
+};
+
 export const accountById = new Map(accounts.map((account) => [account.id, account]));
 
-export const balanceSheetAccounts = accounts.filter((account) =>
-  ['asset', 'liability', 'equity'].includes(account.type),
-);
+export const balanceSheetAccountsFor = (chartAccounts: Account[]) =>
+  chartAccounts.filter((account) =>
+    ['asset', 'liability', 'equity'].includes(account.type),
+  );
 
-export const categorizationAccounts = accounts.filter(
-  (account) => account.id !== 'retained-earnings' && !account.sourceAccountType,
-);
+export const categorizationAccountsFor = (chartAccounts: Account[]) =>
+  chartAccounts.filter(
+    (account) => account.id !== 'retained-earnings' && !account.sourceAccountType,
+  );
 
-export const sourceAccounts = accounts.filter((account) => account.sourceAccountType);
+export const sourceAccountsFor = (chartAccounts: Account[]) =>
+  chartAccounts.filter((account) => account.sourceAccountType);
+
+export const balanceSheetAccounts = balanceSheetAccountsFor(accounts);
+
+export const categorizationAccounts = categorizationAccountsFor(accounts);
+
+export const sourceAccounts = sourceAccountsFor(accounts);
 
 export const defaultSourceAccountId = 'checking-cash';
 

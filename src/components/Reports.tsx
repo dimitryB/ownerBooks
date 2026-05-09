@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react';
-import { accounts } from '../domain/accounts';
 import {
   buildBalanceSheetReport,
   buildProfitAndLossReport,
   fiscalYearOf,
 } from '../domain/reporting';
 import type {
+  Account,
   BalanceSheetReport,
   CompanySettings,
   ProfitAndLossReport,
@@ -14,6 +14,7 @@ import type {
 } from '../domain/types';
 
 interface ReportsProps {
+  accounts: Account[];
   transactions: Transaction[];
   settings: CompanySettings;
 }
@@ -123,7 +124,7 @@ const balanceSheetCsv = (report: BalanceSheetReport) =>
     { label: 'Unmatched Transfer Total', amount: report.unmatchedTransferTotal },
   ]);
 
-export default function Reports({ transactions, settings }: ReportsProps) {
+export default function Reports({ accounts, transactions, settings }: ReportsProps) {
   const years = useMemo(
     () =>
       Array.from(

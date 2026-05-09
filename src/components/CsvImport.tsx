@@ -1,10 +1,15 @@
 import { useMemo, useState } from 'react';
 import {
-  categorizationAccounts,
+  categorizationAccountsFor,
   defaultSourceAccountId,
-  sourceAccounts,
+  sourceAccountsFor,
 } from '../domain/accounts';
-import type { ColumnMapping, ImportBatch, Transaction } from '../domain/types';
+import type {
+  Account,
+  ColumnMapping,
+  ImportBatch,
+  Transaction,
+} from '../domain/types';
 import {
   detectColumns,
   normalizeCsvRows,
@@ -18,6 +23,7 @@ import {
 } from '../lib/quickbooksImport';
 
 interface CsvImportProps {
+  accounts: Account[];
   onImport: (batch: ImportBatch, transactions: Transaction[]) => Promise<void>;
 }
 
@@ -26,7 +32,7 @@ const skipQuickBooksRows = '__skip__';
 
 const batchId = (filename: string) => `batch-${Date.now()}-${filename.replace(/\W+/g, '-')}`;
 
-export default function CsvImport({ onImport }: CsvImportProps) {
+export default function CsvImport({ accounts, onImport }: CsvImportProps) {
   const [mode, setMode] = useState<ImportMode>('bank');
   const [filename, setFilename] = useState('');
   const [csvText, setCsvText] = useState('');
@@ -38,6 +44,11 @@ export default function CsvImport({ onImport }: CsvImportProps) {
   >({});
   const [sourceAccountId, setSourceAccountId] = useState(defaultSourceAccountId);
   const [status, setStatus] = useState('');
+  const categorizationAccounts = useMemo(
+    () => categorizationAccountsFor(accounts),
+    [accounts],
+  );
+  const sourceAccounts = useMemo(() => sourceAccountsFor(accounts), [accounts]);
 
   const parsed = useMemo(() => parseCsv(csvText), [csvText]);
   const preview = useMemo(

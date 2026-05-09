@@ -1,13 +1,13 @@
 import { useMemo, useState } from 'react';
 import {
-  accountById,
-  categorizationAccounts,
+  categorizationAccountsFor,
   defaultSourceAccountId,
   transferAccountId,
 } from '../domain/accounts';
-import type { Transaction } from '../domain/types';
+import type { Account, Transaction } from '../domain/types';
 
 interface TransactionsTableProps {
+  accounts: Account[];
   transactions: Transaction[];
   onAccountChange: (id: string, accountId: string | undefined) => Promise<void>;
   onTransferMatch: (id: string, matchId: string | undefined) => Promise<void>;
@@ -25,6 +25,7 @@ const daysBetween = (first: string, second: string) =>
   );
 
 export default function TransactionsTable({
+  accounts,
   transactions,
   onAccountChange,
   onTransferMatch,
@@ -32,6 +33,14 @@ export default function TransactionsTable({
   const [year, setYear] = useState('all');
   const [status, setStatus] = useState<StatusFilter>('all');
   const [search, setSearch] = useState('');
+  const accountById = useMemo(
+    () => new Map(accounts.map((account) => [account.id, account])),
+    [accounts],
+  );
+  const categorizationAccounts = useMemo(
+    () => categorizationAccountsFor(accounts),
+    [accounts],
+  );
 
   const years = useMemo(
     () =>

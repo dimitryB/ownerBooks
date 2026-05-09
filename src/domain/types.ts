@@ -6,6 +6,8 @@ export type AccountType =
   | 'expense'
   | 'transfer';
 
+export type CustomAccountType = 'liability' | 'equity' | 'income' | 'expense';
+
 export type SourceAccountType = 'checking' | 'savings' | 'credit-card';
 
 export type NormalBalance = 'debit' | 'credit';
@@ -26,6 +28,12 @@ export interface Account {
   reportSection: ReportSection;
   taxCategory?: string;
   sourceAccountType?: SourceAccountType;
+}
+
+export interface CustomAccount {
+  id: string;
+  name: string;
+  type: CustomAccountType;
 }
 
 export interface Transaction {
@@ -57,6 +65,8 @@ export interface CompanySettings {
   companyName: string;
   taxYearStartMonth: number;
   openingBalances: Record<string, number>;
+  accountNameOverrides: Record<string, string>;
+  customAccounts: CustomAccount[];
 }
 
 export interface FiscalYearFilter {

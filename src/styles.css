@@ -172,6 +172,14 @@ select {
   flex-wrap: wrap;
 }
 
+.add-account-form {
+  align-items: end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
 .table-wrap {
   overflow-x: auto;
 }

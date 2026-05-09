@@ -1,5 +1,11 @@
-import type { CompanySettings, ImportBatch, Transaction } from '../domain/types';
-import { defaultSourceAccountId } from '../domain/accounts';
+import type {
+  CompanySettings,
+  CustomAccount,
+  CustomAccountType,
+  ImportBatch,
+  Transaction,
+} from '../domain/types';
+import { customAccountTypes, defaultSourceAccountId } from '../domain/accounts';
 import { stableTransactionId } from './csv';
 
 const DB_NAME = 'local-scorp-books';
@@ -10,9 +16,40 @@ export const defaultSettings: CompanySettings = {
   companyName: 'My S-Corp',
   taxYearStartMonth: 1,
   openingBalances: {},
+  accountNameOverrides: {},
+  customAccounts: [],
 };
 
 type StoreName = 'transactions' | 'importBatches' | 'settings';
+
+const isCustomAccountType = (type: string): type is CustomAccountType =>
+  customAccountTypes.includes(type as CustomAccountType);
+
+const normalizeCustomAccounts = (
+  customAccounts: CustomAccount[] | undefined,
+): CustomAccount[] =>
+  (customAccounts ?? [])
+    .filter(
+      (account) =>
+        account.id.trim() !== '' &&
+        isCustomAccountType(account.type),
+    )
+    .map((account) => ({
+      ...account,
+      id: account.id.trim(),
+      name: account.name.trim() || 'Untitled Account',
+    }));
+
+const normalizeSettings = (
+  settings: Partial<CompanySettings> | undefined,
+): CompanySettings => ({
+  companyName: settings?.companyName ?? defaultSettings.companyName,
+  taxYearStartMonth:
+    settings?.taxYearStartMonth ?? defaultSettings.taxYearStartMonth,
+  openingBalances: settings?.openingBalances ?? {},
+  accountNameOverrides: settings?.accountNameOverrides ?? {},
+  customAccounts: normalizeCustomAccounts(settings?.customAccounts),
+});
 
 const openDatabase = (): Promise<IDBDatabase> =>
   new Promise((resolve, reject) => {
@@ -237,13 +274,15 @@ export const saveTransactions = async (
 };
 
 export const loadSettings = async (): Promise<CompanySettings> => {
-  const saved = await storeRequest<{ id: string; value: CompanySettings } | undefined>(
+  const saved = await storeRequest<
+    { id: string; value: Partial<CompanySettings> } | undefined
+  >(
     'settings',
     'readonly',
     (store) => store.get(SETTINGS_KEY),
   );
 
-  return saved?.value ?? defaultSettings;
+  return normalizeSettings(saved?.value);
 };
 
 export const saveSettings = async (settings: CompanySettings): Promise<void> => {

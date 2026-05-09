@@ -33,6 +33,8 @@ const settings: CompanySettings = {
   companyName: 'Test Co',
   taxYearStartMonth: 1,
   openingBalances: {},
+  accountNameOverrides: {},
+  customAccounts: [],
 };
 
 describe('buildProfitAndLossReport', () => {
