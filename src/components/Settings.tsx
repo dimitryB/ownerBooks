@@ -1,10 +1,12 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   accountTypeLabels,
   accounts as predefinedAccounts,
   balanceSheetAccountsFor,
   categorizationAccountsFor,
   customAccountTypes,
+  defaultSourceAccountId,
+  sourceAccountIdFor,
   sourceAccountsFor,
 } from '../domain/accounts';
 import type {
@@ -14,12 +16,15 @@ import type {
   CompanySettings,
   CustomAccount,
   CustomAccountType,
+  Transaction,
 } from '../domain/types';
 
 interface SettingsProps {
   accounts: Account[];
   settings: CompanySettings;
+  transactions: Transaction[];
   onSave: (settings: CompanySettings) => Promise<void>;
+  onFlushLedgerAccount: (sourceAccountId: string) => Promise<number>;
 }
 
 const accountTypeLabel = (account: Account | CustomAccount) =>
@@ -47,13 +52,52 @@ const customAccountId = (name: string, accounts: Account[]) => {
   return id;
 };
 
-export default function Settings({ accounts, settings, onSave }: SettingsProps) {
+const transactionCountLabel = (count: number) =>
+  `${count} transaction${count === 1 ? '' : 's'}`;
+
+export default function Settings({
+  accounts,
+  settings,
+  transactions,
+  onSave,
+  onFlushLedgerAccount,
+}: SettingsProps) {
+  const balanceSheetAccounts = useMemo(
+    () => balanceSheetAccountsFor(accounts),
+    [accounts],
+  );
+  const categorizationAccounts = useMemo(
+    () => categorizationAccountsFor(accounts),
+    [accounts],
+  );
+  const sourceAccounts = useMemo(() => sourceAccountsFor(accounts), [accounts]);
   const [newAccountName, setNewAccountName] = useState('');
   const [newAccountType, setNewAccountType] =
     useState<CustomAccountType>('expense');
-  const balanceSheetAccounts = balanceSheetAccountsFor(accounts);
-  const categorizationAccounts = categorizationAccountsFor(accounts);
-  const sourceAccounts = sourceAccountsFor(accounts);
+  const [ledgerFlushSourceAccountId, setLedgerFlushSourceAccountId] =
+    useState(() => sourceAccounts[0]?.id ?? defaultSourceAccountId);
+  const [ledgerFlushBusy, setLedgerFlushBusy] = useState(false);
+  const [ledgerFlushStatus, setLedgerFlushStatus] = useState('');
+  const [ledgerFlushError, setLedgerFlushError] = useState('');
+  const ledgerCountsBySourceAccountId = useMemo(
+    () =>
+      transactions.reduce((counts, transaction) => {
+        const sourceAccountId = sourceAccountIdFor(transaction);
+        counts.set(sourceAccountId, (counts.get(sourceAccountId) ?? 0) + 1);
+        return counts;
+      }, new Map<string, number>()),
+    [transactions],
+  );
+  const selectedLedgerSourceAccountId = sourceAccounts.some(
+    (account) => account.id === ledgerFlushSourceAccountId,
+  )
+    ? ledgerFlushSourceAccountId
+    : sourceAccounts[0]?.id ?? defaultSourceAccountId;
+  const selectedLedgerAccount = sourceAccounts.find(
+    (account) => account.id === selectedLedgerSourceAccountId,
+  );
+  const selectedLedgerTransactionCount =
+    ledgerCountsBySourceAccountId.get(selectedLedgerSourceAccountId) ?? 0;
 
   const update = (next: CompanySettings) => {
     void onSave(next);
@@ -166,6 +210,39 @@ export default function Settings({ accounts, settings, onSave }: SettingsProps) 
     });
   };
 
+  const flushLedgerAccount = async () => {
+    if (!selectedLedgerAccount || selectedLedgerTransactionCount === 0) {
+      return;
+    }
+
+    const legacySourceAccountNote =
+      selectedLedgerSourceAccountId === defaultSourceAccountId
+        ? ' Older imports without source-account labels are treated as this ledger and will also be deleted.'
+        : '';
+    const confirmed = window.confirm(
+      `Delete ${transactionCountLabel(selectedLedgerTransactionCount)} from ${selectedLedgerAccount.name}? Learned rules, settings, and opening balances will be kept. Import-batch records with no remaining transactions will be removed.${legacySourceAccountNote}`,
+    );
+    if (!confirmed) {
+      return;
+    }
+
+    setLedgerFlushBusy(true);
+    setLedgerFlushStatus('');
+    setLedgerFlushError('');
+    try {
+      const deletedCount = await onFlushLedgerAccount(selectedLedgerSourceAccountId);
+      setLedgerFlushStatus(
+        `Flushed ${transactionCountLabel(deletedCount)} from ${selectedLedgerAccount.name}. Learned rules were kept.`,
+      );
+    } catch (caught) {
+      setLedgerFlushError(
+        caught instanceof Error ? caught.message : 'Unable to flush this ledger.',
+      );
+    } finally {
+      setLedgerFlushBusy(false);
+    }
+  };
+
   return (
     <section className="card">
       <h2>Settings</h2>
@@ -202,6 +279,50 @@ export default function Settings({ accounts, settings, onSave }: SettingsProps) 
           </select>
         </label>
       </div>
+      <h3>Ledger Maintenance</h3>
+      <p>
+        Flush imported transactions for one source account before reimporting.
+        Learned rules, settings, and opening balances are kept. Import-batch
+        metadata is removed only when no transactions remain in that batch.
+      </p>
+      <div className="settings-grid">
+        <label className="field">
+          Source account
+          <select
+            value={selectedLedgerSourceAccountId}
+            onChange={(event) => {
+              setLedgerFlushSourceAccountId(event.target.value);
+              setLedgerFlushStatus('');
+              setLedgerFlushError('');
+            }}
+          >
+            {sourceAccounts.map((account) => {
+              const count = ledgerCountsBySourceAccountId.get(account.id) ?? 0;
+              return (
+                <option value={account.id} key={account.id}>
+                  {account.name} ({transactionCountLabel(count)})
+                </option>
+              );
+            })}
+          </select>
+        </label>
+        <label className="field">
+          Transactions in selected ledger
+          <input readOnly value={selectedLedgerTransactionCount} />
+        </label>
+      </div>
+      <div className="inline-actions">
+        <button
+          type="button"
+          className="danger"
+          onClick={() => void flushLedgerAccount()}
+          disabled={ledgerFlushBusy || selectedLedgerTransactionCount === 0}
+        >
+          {ledgerFlushBusy ? 'Flushing…' : 'Flush selected ledger'}
+        </button>
+      </div>
+      {ledgerFlushStatus && <p className="success">{ledgerFlushStatus}</p>}
+      {ledgerFlushError && <p className="warning">{ledgerFlushError}</p>}
       <h3>Automatic Categorization</h3>
       <p>
         Learned rules stay in this browser. When Ollama is enabled, this app

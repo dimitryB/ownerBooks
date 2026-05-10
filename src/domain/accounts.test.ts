@@ -4,6 +4,8 @@ import {
   accounts,
   buildAccounts,
   categorizationAccountsFor,
+  defaultSourceAccountId,
+  sourceAccountIdFor,
   sourceAccountsFor,
 } from './accounts';
 import type { CompanySettings } from './types';
@@ -93,5 +95,14 @@ describe('buildAccounts', () => {
       liability: 'Liability',
       equity: 'Equity',
     });
+  });
+});
+
+describe('sourceAccountIdFor', () => {
+  it('defaults legacy transactions to checking source account', () => {
+    expect(sourceAccountIdFor({})).toBe(defaultSourceAccountId);
+    expect(sourceAccountIdFor({ sourceAccountId: 'savings-cash' })).toBe(
+      'savings-cash',
+    );
   });
 });

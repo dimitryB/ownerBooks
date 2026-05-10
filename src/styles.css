@@ -135,6 +135,19 @@ button.secondary:hover:not(:disabled) {
   box-shadow: var(--shadow-sm);
 }
 
+button.danger {
+  background: rgb(255 107 138 / 12%);
+  border: 1px solid rgb(255 107 138 / 36%);
+  box-shadow: var(--shadow-sm);
+  color: #ffb3c3;
+}
+
+button.danger:hover:not(:disabled) {
+  background: rgb(255 107 138 / 18%);
+  border-color: rgb(255 107 138 / 54%);
+  box-shadow: var(--shadow-sm);
+}
+
 .app-shell {
   margin: 0 auto;
   max-width: 1240px;

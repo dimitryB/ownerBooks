@@ -21,6 +21,7 @@ import type {
 import { suggestCategoriesWithOllama } from './lib/ollama';
 import {
   defaultSettings,
+  flushLedgerForSourceAccount,
   loadSettings,
   loadTransactions,
   saveImport,
@@ -514,6 +515,32 @@ export default function App() {
     await saveSettings(nextSettings);
   };
 
+  const handleFlushLedgerAccount = async (sourceAccountId: string) => {
+    const deletedCount = await flushLedgerForSourceAccount(sourceAccountId);
+    let remainingTransactions: Transaction[];
+    try {
+      remainingTransactions = await loadTransactions();
+    } catch (caught) {
+      const countLabel = `${deletedCount} transaction${deletedCount === 1 ? '' : 's'}`;
+      const detail = caught instanceof Error ? ` ${caught.message}` : '';
+      throw new Error(
+        `Ledger flush deleted ${countLabel}, but the app could not refresh the transaction list. Reload the app before continuing.${detail}`,
+      );
+    }
+    const remainingTransactionIds = new Set(
+      remainingTransactions.map((transaction) => transaction.id),
+    );
+    setTransactions(remainingTransactions);
+    setCategorizationSuggestions((current) =>
+      Object.fromEntries(
+        Object.entries(current).filter(([transactionId]) =>
+          remainingTransactionIds.has(transactionId),
+        ),
+      ),
+    );
+    return deletedCount;
+  };
+
   return (
     <main className="app-shell">
       <header className="hero">
@@ -588,7 +615,9 @@ export default function App() {
             <Settings
               accounts={chartAccounts}
               settings={settings}
+              transactions={transactions}
               onSave={handleSettingsSave}
+              onFlushLedgerAccount={handleFlushLedgerAccount}
             />
           )}
         </>

@@ -4,6 +4,7 @@ import type {
   CustomAccountType,
   NormalBalance,
   ReportSection,
+  Transaction,
 } from './types';
 
 export const accounts: Account[] = [
@@ -91,6 +92,20 @@ export const accounts: Account[] = [
   {
     id: 'payroll-tax-expense',
     name: 'Payroll Tax Expense',
+    type: 'expense',
+    normalBalance: 'debit',
+    reportSection: 'expenses',
+  },
+  {
+    id: 'bank-fees-expense',
+    name: 'Bank Fees',
+    type: 'expense',
+    normalBalance: 'debit',
+    reportSection: 'expenses',
+  },
+  {
+    id: 'contractor-pay-expense',
+    name: 'Contractor Pay',
     type: 'expense',
     normalBalance: 'debit',
     reportSection: 'expenses',
@@ -221,3 +236,7 @@ export const sourceAccounts = sourceAccountsFor(accounts);
 export const defaultSourceAccountId = 'checking-cash';
 
 export const transferAccountId = 'transfer-between-accounts';
+
+export const sourceAccountIdFor = (
+  transaction: Pick<Transaction, 'sourceAccountId'>,
+) => transaction.sourceAccountId ?? defaultSourceAccountId;

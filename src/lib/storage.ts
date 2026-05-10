@@ -9,7 +9,11 @@ import type {
   ImportBatch,
   Transaction,
 } from '../domain/types';
-import { customAccountTypes, defaultSourceAccountId } from '../domain/accounts';
+import {
+  customAccountTypes,
+  defaultSourceAccountId,
+  sourceAccountIdFor,
+} from '../domain/accounts';
 import { stableTransactionId } from './csv';
 
 const DB_NAME = 'local-scorp-books';
@@ -364,6 +368,84 @@ export const saveTransactions = async (
 ): Promise<void> => {
   await transactionRequest(['transactions'], (stores) => {
     transactions.forEach((transaction) => stores.transactions.put(transaction));
+  });
+};
+
+export const flushLedgerForSourceAccount = async (
+  sourceAccountId: string,
+): Promise<number> => {
+  const database = await openDatabase();
+  const now = new Date().toISOString();
+
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(
+      ['transactions', 'importBatches'],
+      'readwrite',
+    );
+    const transactionStore = transaction.objectStore('transactions');
+    const importBatchStore = transaction.objectStore('importBatches');
+    const getRequest = transactionStore.getAll();
+    const deletedTransferMatchIds = new Set<string>();
+    let deletedCount = 0;
+
+    getRequest.onerror = () => reject(getRequest.error);
+    getRequest.onsuccess = () => {
+      const savedTransactions = getRequest.result as Transaction[];
+      const transactionsToDelete: Transaction[] = [];
+      const transactionsToKeep: Transaction[] = [];
+      const deletedBatchIds = new Set<string>();
+      const remainingBatchIds = new Set<string>();
+
+      savedTransactions.forEach((savedTransaction) => {
+        if (sourceAccountIdFor(savedTransaction) === sourceAccountId) {
+          transactionsToDelete.push(savedTransaction);
+          deletedBatchIds.add(savedTransaction.importBatchId);
+          if (savedTransaction.transferMatchId) {
+            deletedTransferMatchIds.add(savedTransaction.transferMatchId);
+          }
+        } else {
+          transactionsToKeep.push(savedTransaction);
+          remainingBatchIds.add(savedTransaction.importBatchId);
+        }
+      });
+
+      transactionsToDelete.forEach((savedTransaction) => {
+        deletedCount += 1;
+        transactionStore.delete(savedTransaction.id);
+      });
+
+      deletedBatchIds.forEach((batchId) => {
+        if (!remainingBatchIds.has(batchId)) {
+          importBatchStore.delete(batchId);
+        }
+      });
+
+      if (deletedTransferMatchIds.size > 0) {
+        transactionsToKeep.forEach((savedTransaction) => {
+          if (
+            !savedTransaction.transferMatchId ||
+            !deletedTransferMatchIds.has(savedTransaction.transferMatchId)
+          ) {
+            return;
+          }
+
+          const { transferMatchId: _removed, ...unmatchedTransaction } =
+            savedTransaction;
+          transactionStore.put({
+            ...unmatchedTransaction,
+            updatedAt: now,
+          });
+        });
+      }
+    };
+    transaction.oncomplete = () => {
+      database.close();
+      resolve(deletedCount);
+    };
+    transaction.onerror = () => {
+      database.close();
+      reject(transaction.error);
+    };
   });
 };
 
