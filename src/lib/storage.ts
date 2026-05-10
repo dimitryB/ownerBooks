@@ -41,6 +41,11 @@ export const defaultSettings: CompanySettings = {
 
 type StoreName = 'transactions' | 'importBatches' | 'settings';
 
+export interface SaveImportResult {
+  importedCount: number;
+  skippedCount: number;
+}
+
 const isCustomAccountType = (type: string): type is CustomAccountType =>
   customAccountTypes.includes(type as CustomAccountType);
 
@@ -316,13 +321,77 @@ export const loadTransactions = async (): Promise<Transaction[]> => {
   }
 };
 
+export const newTransactionsForImport = (
+  transactions: Transaction[],
+  existingTransactionIds: Iterable<string>,
+): Transaction[] => {
+  const seenTransactionIds = new Set(existingTransactionIds);
+
+  return transactions.filter((transaction) => {
+    if (seenTransactionIds.has(transaction.id)) {
+      return false;
+    }
+
+    seenTransactionIds.add(transaction.id);
+    return true;
+  });
+};
+
+export const importBatchWithCounts = (
+  batch: ImportBatch,
+  result: SaveImportResult,
+): ImportBatch => ({
+  ...batch,
+  importedCount: result.importedCount,
+  skippedCount: result.skippedCount,
+});
+
 export const saveImport = async (
   batch: ImportBatch,
   transactions: Transaction[],
-): Promise<void> => {
-  await transactionRequest(['importBatches', 'transactions'], (stores) => {
-    stores.importBatches.put(batch);
-    transactions.forEach((transaction) => stores.transactions.put(transaction));
+): Promise<SaveImportResult> => {
+  const database = await openDatabase();
+
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(
+      ['importBatches', 'transactions'],
+      'readwrite',
+    );
+    const transactionStore = transaction.objectStore('transactions');
+    const importBatchStore = transaction.objectStore('importBatches');
+    const getKeysRequest = transactionStore.getAllKeys();
+    let result: SaveImportResult = {
+      importedCount: 0,
+      skippedCount: transactions.length,
+    };
+
+    getKeysRequest.onerror = () => reject(getKeysRequest.error);
+    getKeysRequest.onsuccess = () => {
+      const existingTransactionIds = getKeysRequest.result.filter(
+        (key): key is string => typeof key === 'string',
+      );
+      const newTransactions = newTransactionsForImport(
+        transactions,
+        existingTransactionIds,
+      );
+      result = {
+        importedCount: newTransactions.length,
+        skippedCount: transactions.length - newTransactions.length,
+      };
+
+      importBatchStore.put(importBatchWithCounts(batch, result));
+      newTransactions.forEach((newTransaction) =>
+        transactionStore.add(newTransaction),
+      );
+    };
+    transaction.oncomplete = () => {
+      database.close();
+      resolve(result);
+    };
+    transaction.onerror = () => {
+      database.close();
+      reject(transaction.error);
+    };
   });
 };
 

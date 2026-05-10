@@ -63,6 +63,8 @@ export interface ImportBatch {
   filename: string;
   importedAt: string;
   rowCount: number;
+  importedCount?: number;
+  skippedCount?: number;
 }
 
 export interface CompanySettings {

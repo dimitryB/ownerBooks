@@ -84,9 +84,10 @@ export default function App() {
     batch: ImportBatch,
     importedTransactions: Transaction[],
   ) => {
-    await saveImport(batch, importedTransactions);
+    const importResult = await saveImport(batch, importedTransactions);
     setTransactions(await loadTransactions());
     setActiveTab('transactions');
+    return importResult;
   };
 
   const mergeTransactionUpdates = (updates: Transaction[]) => {

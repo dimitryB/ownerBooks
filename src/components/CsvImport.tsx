@@ -18,6 +18,7 @@ import {
   parseCsv,
   stableTransactionId,
 } from '../lib/csv';
+import type { SaveImportResult } from '../lib/storage';
 import {
   detectQuickBooksColumns,
   normalizeQuickBooksRows,
@@ -32,13 +33,17 @@ import {
 interface CsvImportProps {
   accounts: Account[];
   settings: CompanySettings;
-  onImport: (batch: ImportBatch, transactions: Transaction[]) => Promise<void>;
+  onImport: (
+    batch: ImportBatch,
+    transactions: Transaction[],
+  ) => Promise<SaveImportResult>;
 }
 
 type ImportMode = 'bank' | 'quickbooks';
 const skipQuickBooksRows = '__skip__';
 
 const batchId = (filename: string) => `batch-${Date.now()}-${filename.replace(/\W+/g, '-')}`;
+const rowCountLabel = (count: number) => `${count} row${count === 1 ? '' : 's'}`;
 
 export default function CsvImport({ accounts, settings, onImport }: CsvImportProps) {
   const [mode, setMode] = useState<ImportMode>('bank');
@@ -242,7 +247,7 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
       );
     });
 
-    await onImport(
+    const { importedCount, skippedCount } = await onImport(
       {
         id,
         filename,
@@ -251,7 +256,16 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
       },
       transactions,
     );
-    setStatus(`Imported ${transactions.length} rows from ${filename}.`);
+    if (skippedCount > 0) {
+      setStatus(
+        importedCount > 0
+          ? `Imported ${rowCountLabel(importedCount)} from ${filename}; skipped ${rowCountLabel(skippedCount)} already in the ledger.`
+          : `No new rows imported from ${filename}; skipped ${rowCountLabel(skippedCount)} already in the ledger.`,
+      );
+      return;
+    }
+
+    setStatus(`Imported ${rowCountLabel(importedCount)} from ${filename}.`);
   };
 
   return (
