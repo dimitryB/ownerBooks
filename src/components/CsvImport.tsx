@@ -44,6 +44,8 @@ const skipQuickBooksRows = '__skip__';
 
 const batchId = (filename: string) => `batch-${Date.now()}-${filename.replace(/\W+/g, '-')}`;
 const rowCountLabel = (count: number) => `${count} row${count === 1 ? '' : 's'}`;
+const transferCountLabel = (count: number) =>
+  `${count} transfer${count === 1 ? '' : 's'}`;
 
 export default function CsvImport({ accounts, settings, onImport }: CsvImportProps) {
   const [mode, setMode] = useState<ImportMode>('bank');
@@ -247,7 +249,7 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
       );
     });
 
-    const { importedCount, skippedCount } = await onImport(
+    const { importedCount, skippedCount, matchedTransferCount = 0 } = await onImport(
       {
         id,
         filename,
@@ -256,16 +258,20 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
       },
       transactions,
     );
-    if (skippedCount > 0) {
-      setStatus(
-        importedCount > 0
-          ? `Imported ${rowCountLabel(importedCount)} from ${filename}; skipped ${rowCountLabel(skippedCount)} already in the ledger.`
-          : `No new rows imported from ${filename}; skipped ${rowCountLabel(skippedCount)} already in the ledger.`,
-      );
-      return;
-    }
+    const importStatus =
+      importedCount > 0
+        ? `Imported ${rowCountLabel(importedCount)} from ${filename}`
+        : `No new rows imported from ${filename}`;
+    const skippedStatus =
+      skippedCount > 0
+        ? `; skipped ${rowCountLabel(skippedCount)} already in the ledger`
+        : '';
+    const matchedStatus =
+      matchedTransferCount > 0
+        ? ` Matched ${transferCountLabel(matchedTransferCount)}.`
+        : '';
 
-    setStatus(`Imported ${rowCountLabel(importedCount)} from ${filename}.`);
+    setStatus(`${importStatus}${skippedStatus}.${matchedStatus}`);
   };
 
   return (

@@ -81,7 +81,8 @@ export type CategorizationSource =
   | 'manual'
   | 'import-mapping'
   | 'learned-rule'
-  | 'llm';
+  | 'llm'
+  | 'transfer-match';
 
 export type CategorizationMode =
   | 'suggest-only'

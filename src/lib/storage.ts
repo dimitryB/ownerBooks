@@ -14,6 +14,7 @@ import {
   defaultSourceAccountId,
   sourceAccountIdFor,
 } from '../domain/accounts';
+import { matchImportedTransfers } from '../domain/transfers';
 import { stableTransactionId } from './csv';
 
 const DB_NAME = 'local-scorp-books';
@@ -44,6 +45,7 @@ type StoreName = 'transactions' | 'importBatches' | 'settings';
 export interface SaveImportResult {
   importedCount: number;
   skippedCount: number;
+  matchedTransferCount?: number;
 }
 
 const isCustomAccountType = (type: string): type is CustomAccountType =>
@@ -359,28 +361,39 @@ export const saveImport = async (
     );
     const transactionStore = transaction.objectStore('transactions');
     const importBatchStore = transaction.objectStore('importBatches');
-    const getKeysRequest = transactionStore.getAllKeys();
+    const getTransactionsRequest = transactionStore.getAll();
     let result: SaveImportResult = {
       importedCount: 0,
       skippedCount: transactions.length,
+      matchedTransferCount: 0,
     };
 
-    getKeysRequest.onerror = () => reject(getKeysRequest.error);
-    getKeysRequest.onsuccess = () => {
-      const existingTransactionIds = getKeysRequest.result.filter(
-        (key): key is string => typeof key === 'string',
+    getTransactionsRequest.onerror = () => reject(getTransactionsRequest.error);
+    getTransactionsRequest.onsuccess = () => {
+      const existingTransactions = getTransactionsRequest.result as Transaction[];
+      const existingTransactionIds = existingTransactions.map(
+        (existingTransaction) => existingTransaction.id,
       );
       const newTransactions = newTransactionsForImport(
         transactions,
         existingTransactionIds,
       );
+      const transferMatches = matchImportedTransfers(
+        newTransactions,
+        existingTransactions,
+        batch.importedAt,
+      );
       result = {
         importedCount: newTransactions.length,
         skippedCount: transactions.length - newTransactions.length,
+        matchedTransferCount: transferMatches.existingTransactionUpdates.length,
       };
 
       importBatchStore.put(importBatchWithCounts(batch, result));
-      newTransactions.forEach((newTransaction) =>
+      transferMatches.existingTransactionUpdates.forEach((existingTransaction) =>
+        transactionStore.put(existingTransaction),
+      );
+      transferMatches.importedTransactions.forEach((newTransaction) =>
         transactionStore.add(newTransaction),
       );
     };
