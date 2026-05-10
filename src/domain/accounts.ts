@@ -55,6 +55,13 @@ export const accounts: Account[] = [
     reportSection: 'revenue',
   },
   {
+    id: 'bank-interest-income',
+    name: 'Bank Interest',
+    type: 'income',
+    normalBalance: 'credit',
+    reportSection: 'revenue',
+  },
+  {
     id: 'software-expense',
     name: 'Software & Subscriptions',
     type: 'expense',

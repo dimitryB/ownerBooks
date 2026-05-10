@@ -96,6 +96,21 @@ describe('buildAccounts', () => {
       equity: 'Equity',
     });
   });
+
+  it('includes bank interest as a revenue category', () => {
+    const bankInterest = accounts.find(
+      (account) => account.id === 'bank-interest-income',
+    );
+
+    expect(bankInterest).toEqual({
+      id: 'bank-interest-income',
+      name: 'Bank Interest',
+      type: 'income',
+      normalBalance: 'credit',
+      reportSection: 'revenue',
+    });
+    expect(categorizationAccountsFor(accounts)).toContainEqual(bankInterest);
+  });
 });
 
 describe('sourceAccountIdFor', () => {
