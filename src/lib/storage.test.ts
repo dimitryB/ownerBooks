@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import type { ImportBatch, Transaction } from '../domain/types';
-import { importBatchWithCounts, newTransactionsForImport } from './storage';
+import type { CategoryRule, CompanySettings, ImportBatch, Transaction } from '../domain/types';
+import {
+  BACKUP_FORMAT,
+  BACKUP_VERSION,
+  backupFilenameFor,
+  backupSummary,
+  defaultSettings,
+  importBatchWithCounts,
+  newTransactionsForImport,
+  parseBackupJson,
+} from './storage';
 
 const transaction = (id: string, accountId?: string): Transaction => ({
   id,
@@ -61,5 +70,100 @@ describe('importBatchWithCounts', () => {
       importedCount: 1,
       skippedCount: 2,
     });
+  });
+});
+
+describe('backup helpers', () => {
+  const categoryRule: CategoryRule = {
+    id: 'rule-software',
+    pattern: 'github',
+    accountId: 'software-expense',
+    amountSign: 'negative',
+    sourceAccountId: 'checking-cash',
+    enabled: true,
+    confidence: 0.95,
+    useCount: 3,
+    createdFromTransactionId: 'txn-1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+  };
+  const settings: CompanySettings = {
+    ...defaultSettings,
+    companyName: 'Acme Books',
+    customAccounts: [
+      {
+        id: 'custom-loan-payable',
+        name: 'Loan Payable',
+        type: 'liability',
+      },
+    ],
+    categoryRules: [categoryRule],
+  };
+  const batch: ImportBatch = {
+    id: 'batch-1',
+    filename: 'bank.csv',
+    importedAt: '2026-01-01T00:00:00.000Z',
+    rowCount: 1,
+    importedCount: 1,
+    skippedCount: 0,
+  };
+  const backup = {
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    exportedAt: '2026-05-10T12:00:00.000Z',
+    settings,
+    transactions: [transaction('txn-1', 'software-expense')],
+    importBatches: [batch],
+  };
+
+  it('parses a complete backup and summarizes its contents', () => {
+    const parsed = parseBackupJson(JSON.stringify(backup));
+
+    expect(parsed).toEqual(backup);
+    expect(backupSummary(parsed)).toEqual({
+      companyName: 'Acme Books',
+      exportedAt: '2026-05-10T12:00:00.000Z',
+      transactionCount: 1,
+      importBatchCount: 1,
+      categoryRuleCount: 1,
+      customAccountCount: 1,
+    });
+  });
+
+  it('rejects files that are not supported backup JSON', () => {
+    expect(() => parseBackupJson('not json')).toThrow('not valid JSON');
+    expect(() =>
+      parseBackupJson(
+        JSON.stringify({
+          ...backup,
+          format: 'other-app.backup',
+        }),
+      ),
+    ).toThrow('not a Local S-Corp Books backup');
+    expect(() =>
+      parseBackupJson(
+        JSON.stringify({
+          ...backup,
+          version: 99,
+        }),
+      ),
+    ).toThrow('not supported');
+    expect(() =>
+      parseBackupJson(
+        JSON.stringify({
+          ...backup,
+          transactions: [{ id: 'txn-broken' }],
+        }),
+      ),
+    ).toThrow('transactions entry 1 is malformed');
+  });
+
+  it('builds readable dated backup filenames', () => {
+    expect(
+      backupFilenameFor(
+        { ...defaultSettings, companyName: 'Acme & Sons LLC' },
+        '2026-05-10T12:00:00.000Z',
+      ),
+    ).toBe('acme-sons-llc-backup-2026-05-10.json');
   });
 });

@@ -29,14 +29,20 @@ import {
 import type { TransferMatchPrompt } from './domain/transfers';
 import { suggestCategoriesWithOllama } from './lib/ollama';
 import {
+  backupFilenameFor,
+  backupSummary,
+  createBackup,
   defaultSettings,
   flushLedgerForSourceAccount,
   loadSettings,
   loadTransactions,
+  parseBackupJson,
+  restoreBackup,
   saveImport,
   saveSettings,
   saveTransactions,
 } from './lib/storage';
+import type { BackupSummary } from './lib/storage';
 
 type Tab = 'import' | 'transactions' | 'reports' | 'settings';
 
@@ -45,6 +51,19 @@ type PendingTransferMatch = TransferMatchPrompt;
 const rowCountLabel = (count: number) => `${count} row${count === 1 ? '' : 's'}`;
 const transferCountLabel = (count: number) =>
   `${count} imported transfer transaction${count === 1 ? '' : 's'}`;
+
+const downloadJson = (filename: string, value: unknown) => {
+  const url = URL.createObjectURL(
+    new Blob([`${JSON.stringify(value, null, 2)}\n`], {
+      type: 'application/json',
+    }),
+  );
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+};
 
 const prunePendingTransferMatches = (
   prompts: PendingTransferMatch[],
@@ -739,6 +758,30 @@ export default function App() {
     return deletedCount;
   };
 
+  const handleExportBackup = async (): Promise<BackupSummary> => {
+    const backup = await createBackup();
+    downloadJson(backupFilenameFor(backup.settings, backup.exportedAt), backup);
+    return backupSummary(backup);
+  };
+
+  const handleImportBackup = async (file: File): Promise<BackupSummary> => {
+    const backup = parseBackupJson(await file.text());
+    const summary = await restoreBackup(backup);
+    const [restoredTransactions, restoredSettings] = await Promise.all([
+      loadTransactions(),
+      loadSettings(),
+    ]);
+
+    setTransactions(restoredTransactions);
+    setSettings(restoredSettings);
+    setCategorizationSuggestions({});
+    setCategorizationStatus('');
+    setImportStatus('');
+    setTransferMatchStatus('');
+    setPendingTransferMatches([]);
+    return summary;
+  };
+
   const activeTransferMatchPrompt = pendingTransferMatches[0];
   const activeTransferMatchTransaction = activeTransferMatchPrompt
     ? transactions.find(
@@ -769,7 +812,7 @@ export default function App() {
 
       <aside className="local-warning">
         Data stays on this machine in browser storage. Export reports and keep
-        backups before clearing site data.
+        full backups before clearing site data or switching browsers.
       </aside>
 
       <nav className="tabs" aria-label="Primary">
@@ -892,6 +935,8 @@ export default function App() {
               transactions={transactions}
               onSave={handleSettingsSave}
               onFlushLedgerAccount={handleFlushLedgerAccount}
+              onExportBackup={handleExportBackup}
+              onImportBackup={handleImportBackup}
             />
           )}
         </>

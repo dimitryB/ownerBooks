@@ -1,6 +1,7 @@
 import type {
   CategorizationMode,
   CategorizationSettings,
+  CategorizationSource,
   CategoryRule,
   CategoryRuleAmountSign,
   CompanySettings,
@@ -20,6 +21,8 @@ import { stableTransactionId } from './csv';
 const DB_NAME = 'local-scorp-books';
 const DB_VERSION = 1;
 const SETTINGS_KEY = 'company-settings';
+export const BACKUP_FORMAT = 'local-scorp-books.backup' as const;
+export const BACKUP_VERSION = 1 as const;
 
 export const defaultSettings: CompanySettings = {
   companyName: 'My S-Corp',
@@ -48,22 +51,86 @@ export interface SaveImportResult {
   matchedTransferCount?: number;
 }
 
+export interface LocalBooksBackup {
+  format: typeof BACKUP_FORMAT;
+  version: typeof BACKUP_VERSION;
+  exportedAt: string;
+  settings: CompanySettings;
+  transactions: Transaction[];
+  importBatches: ImportBatch[];
+}
+
+export interface BackupSummary {
+  companyName: string;
+  exportedAt: string;
+  transactionCount: number;
+  importBatchCount: number;
+  categoryRuleCount: number;
+  customAccountCount: number;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const optionalString = (value: unknown): string | undefined =>
+  typeof value === 'string' ? value : undefined;
+
+const requiredString = (
+  record: Record<string, unknown>,
+  key: string,
+): string | undefined => {
+  const value = optionalString(record[key])?.trim();
+  return value ? value : undefined;
+};
+
+const finiteNumber = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+
+const optionalBoolean = (value: unknown): boolean | undefined =>
+  typeof value === 'boolean' ? value : undefined;
+
+const normalizeStringRecord = (value: unknown): Record<string, string> => {
+  if (!isRecord(value)) {
+    return {};
+  }
+
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string',
+    ),
+  );
+};
+
+const normalizeNumberRecord = (value: unknown): Record<string, number> => {
+  if (!isRecord(value)) {
+    return {};
+  }
+
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, number] =>
+        typeof entry[1] === 'number' && Number.isFinite(entry[1]),
+    ),
+  );
+};
+
 const isCustomAccountType = (type: string): type is CustomAccountType =>
   customAccountTypes.includes(type as CustomAccountType);
 
 const normalizeCustomAccounts = (
-  customAccounts: CustomAccount[] | undefined,
+  customAccounts: unknown,
 ): CustomAccount[] =>
-  (customAccounts ?? [])
+  (Array.isArray(customAccounts) ? customAccounts : [])
     .filter(
-      (account) =>
-        account.id.trim() !== '' &&
-        isCustomAccountType(account.type),
+      (account): account is Record<string, unknown> =>
+        isRecord(account) &&
+        requiredString(account, 'id') !== undefined &&
+        isCustomAccountType(String(account.type)),
     )
     .map((account) => ({
-      ...account,
-      id: account.id.trim(),
-      name: account.name.trim() || 'Untitled Account',
+      id: String(account.id).trim(),
+      name: optionalString(account.name)?.trim() || 'Untitled Account',
+      type: account.type as CustomAccountType,
     }));
 
 const categorizationModes: CategorizationMode[] = [
@@ -73,6 +140,13 @@ const categorizationModes: CategorizationMode[] = [
 ];
 
 const amountSigns: CategoryRuleAmountSign[] = ['any', 'positive', 'negative'];
+const categorizationSources: CategorizationSource[] = [
+  'manual',
+  'import-mapping',
+  'learned-rule',
+  'llm',
+  'transfer-match',
+];
 
 const normalizeConfidence = (value: unknown, fallback: number) => {
   const number = Number(value);
@@ -84,77 +158,272 @@ const normalizeConfidence = (value: unknown, fallback: number) => {
 };
 
 const normalizeCategorizationSettings = (
-  settings: Partial<CategorizationSettings> | undefined,
-): CategorizationSettings => ({
-  mode: categorizationModes.includes(settings?.mode as CategorizationMode)
-    ? (settings?.mode as CategorizationMode)
-    : defaultSettings.categorization.mode,
-  learnFromManualSelections:
-    settings?.learnFromManualSelections ??
-    defaultSettings.categorization.learnFromManualSelections,
-  ollamaEnabled:
-    settings?.ollamaEnabled ?? defaultSettings.categorization.ollamaEnabled,
-  ollamaUrl:
-    settings?.ollamaUrl?.trim() || defaultSettings.categorization.ollamaUrl,
-  ollamaModel:
-    settings?.ollamaModel?.trim() || defaultSettings.categorization.ollamaModel,
-  ollamaBatchSize: Math.min(
-    100,
-    Math.max(
-      1,
-      Math.round(
-        Number(settings?.ollamaBatchSize) ||
-          defaultSettings.categorization.ollamaBatchSize,
+  settings: unknown,
+): CategorizationSettings => {
+  const candidate = isRecord(settings) ? settings : {};
+  return {
+    mode: categorizationModes.includes(candidate.mode as CategorizationMode)
+      ? (candidate.mode as CategorizationMode)
+      : defaultSettings.categorization.mode,
+    learnFromManualSelections:
+      optionalBoolean(candidate.learnFromManualSelections) ??
+      defaultSettings.categorization.learnFromManualSelections,
+    ollamaEnabled:
+      optionalBoolean(candidate.ollamaEnabled) ??
+      defaultSettings.categorization.ollamaEnabled,
+    ollamaUrl:
+      optionalString(candidate.ollamaUrl)?.trim() ||
+      defaultSettings.categorization.ollamaUrl,
+    ollamaModel:
+      optionalString(candidate.ollamaModel)?.trim() ||
+      defaultSettings.categorization.ollamaModel,
+    ollamaBatchSize: Math.min(
+      100,
+      Math.max(
+        1,
+        Math.round(
+          Number(candidate.ollamaBatchSize) ||
+            defaultSettings.categorization.ollamaBatchSize,
+        ),
       ),
     ),
-  ),
-  ruleAutoApplyConfidence: normalizeConfidence(
-    settings?.ruleAutoApplyConfidence,
-    defaultSettings.categorization.ruleAutoApplyConfidence,
-  ),
-  llmAutoApplyConfidence: normalizeConfidence(
-    settings?.llmAutoApplyConfidence,
-    defaultSettings.categorization.llmAutoApplyConfidence,
-  ),
-});
+    ruleAutoApplyConfidence: normalizeConfidence(
+      candidate.ruleAutoApplyConfidence,
+      defaultSettings.categorization.ruleAutoApplyConfidence,
+    ),
+    llmAutoApplyConfidence: normalizeConfidence(
+      candidate.llmAutoApplyConfidence,
+      defaultSettings.categorization.llmAutoApplyConfidence,
+    ),
+  };
+};
 
 const normalizeCategoryRules = (
-  categoryRules: CategoryRule[] | undefined,
+  categoryRules: unknown,
 ): CategoryRule[] =>
-  (categoryRules ?? [])
+  (Array.isArray(categoryRules) ? categoryRules : [])
     .filter(
-      (rule) =>
-        rule.id.trim() !== '' &&
-        rule.pattern.trim() !== '' &&
-        rule.accountId.trim() !== '' &&
-        amountSigns.includes(rule.amountSign),
+      (rule): rule is Record<string, unknown> =>
+        isRecord(rule) &&
+        requiredString(rule, 'id') !== undefined &&
+        requiredString(rule, 'pattern') !== undefined &&
+        requiredString(rule, 'accountId') !== undefined &&
+        amountSigns.includes(rule.amountSign as CategoryRuleAmountSign),
     )
     .map((rule) => ({
-      ...rule,
-      id: rule.id.trim(),
-      pattern: rule.pattern.trim(),
-      accountId: rule.accountId.trim(),
-      amountSign: rule.amountSign,
-      sourceAccountId: rule.sourceAccountId?.trim() || undefined,
-      enabled: rule.enabled ?? true,
+      id: String(rule.id).trim(),
+      pattern: String(rule.pattern).trim(),
+      accountId: String(rule.accountId).trim(),
+      amountSign: rule.amountSign as CategoryRuleAmountSign,
+      sourceAccountId: optionalString(rule.sourceAccountId)?.trim() || undefined,
+      enabled: optionalBoolean(rule.enabled) ?? true,
       confidence: normalizeConfidence(rule.confidence, 0.95),
       useCount: Math.max(0, Math.round(Number(rule.useCount) || 0)),
-      createdAt: rule.createdAt || new Date().toISOString(),
-      updatedAt: rule.updatedAt || new Date().toISOString(),
+      createdFromTransactionId:
+        optionalString(rule.createdFromTransactionId)?.trim() || undefined,
+      createdAt: optionalString(rule.createdAt) || new Date().toISOString(),
+      updatedAt: optionalString(rule.updatedAt) || new Date().toISOString(),
     }));
 
 const normalizeSettings = (
-  settings: Partial<CompanySettings> | undefined,
-): CompanySettings => ({
-  companyName: settings?.companyName ?? defaultSettings.companyName,
-  taxYearStartMonth:
-    settings?.taxYearStartMonth ?? defaultSettings.taxYearStartMonth,
-  openingBalances: settings?.openingBalances ?? {},
-  accountNameOverrides: settings?.accountNameOverrides ?? {},
-  customAccounts: normalizeCustomAccounts(settings?.customAccounts),
-  categorization: normalizeCategorizationSettings(settings?.categorization),
-  categoryRules: normalizeCategoryRules(settings?.categoryRules),
+  settings: unknown,
+): CompanySettings => {
+  const candidate = isRecord(settings) ? settings : {};
+  const taxYearStartMonth = finiteNumber(candidate.taxYearStartMonth);
+
+  return {
+    companyName:
+      optionalString(candidate.companyName) ?? defaultSettings.companyName,
+    taxYearStartMonth:
+      taxYearStartMonth !== undefined &&
+      Number.isInteger(taxYearStartMonth) &&
+      taxYearStartMonth >= 1 &&
+      taxYearStartMonth <= 12
+        ? taxYearStartMonth
+        : defaultSettings.taxYearStartMonth,
+    openingBalances: normalizeNumberRecord(candidate.openingBalances),
+    accountNameOverrides: normalizeStringRecord(candidate.accountNameOverrides),
+    customAccounts: normalizeCustomAccounts(candidate.customAccounts),
+    categorization: normalizeCategorizationSettings(candidate.categorization),
+    categoryRules: normalizeCategoryRules(candidate.categoryRules),
+  };
+};
+
+const normalizeTransactionForBackup = (
+  value: unknown,
+): Transaction | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+
+  const id = requiredString(value, 'id');
+  const importBatchId = requiredString(value, 'importBatchId');
+  const sourceFile = requiredString(value, 'sourceFile');
+  const sourceRow = finiteNumber(value.sourceRow);
+  const date = requiredString(value, 'date');
+  const description = optionalString(value.description);
+  const amount = finiteNumber(value.amount);
+
+  if (
+    !id ||
+    !importBatchId ||
+    !sourceFile ||
+    sourceRow === undefined ||
+    !date ||
+    description === undefined ||
+    amount === undefined
+  ) {
+    return undefined;
+  }
+
+  const now = new Date().toISOString();
+  const categorizationSource = optionalString(value.categorizationSource);
+
+  return {
+    id,
+    importBatchId,
+    sourceFile,
+    sourceRow,
+    date,
+    description,
+    amount,
+    sourceAccountId: optionalString(value.sourceAccountId)?.trim() || undefined,
+    accountId: optionalString(value.accountId)?.trim() || undefined,
+    transferMatchId: optionalString(value.transferMatchId)?.trim() || undefined,
+    externalAccountName:
+      optionalString(value.externalAccountName)?.trim() || undefined,
+    externalType: optionalString(value.externalType)?.trim() || undefined,
+    categorizationSource: categorizationSources.includes(
+      categorizationSource as CategorizationSource,
+    )
+      ? (categorizationSource as CategorizationSource)
+      : undefined,
+    categorizationConfidence: finiteNumber(value.categorizationConfidence),
+    categorizationReason:
+      optionalString(value.categorizationReason)?.trim() || undefined,
+    categoryRuleId: optionalString(value.categoryRuleId)?.trim() || undefined,
+    raw: normalizeStringRecord(value.raw),
+    createdAt: optionalString(value.createdAt) || now,
+    updatedAt: optionalString(value.updatedAt) || now,
+  };
+};
+
+const normalizeImportBatchForBackup = (
+  value: unknown,
+): ImportBatch | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+
+  const id = requiredString(value, 'id');
+  const filename = requiredString(value, 'filename');
+  const importedAt = requiredString(value, 'importedAt');
+  const rowCount = finiteNumber(value.rowCount);
+
+  if (!id || !filename || !importedAt || rowCount === undefined) {
+    return undefined;
+  }
+
+  return {
+    id,
+    filename,
+    importedAt,
+    rowCount,
+    importedCount: finiteNumber(value.importedCount),
+    skippedCount: finiteNumber(value.skippedCount),
+  };
+};
+
+const normalizeBackupArray = <T>(
+  value: unknown,
+  label: string,
+  normalize: (item: unknown) => T | undefined,
+): T[] => {
+  if (!Array.isArray(value)) {
+    throw new Error(`Backup ${label} must be an array.`);
+  }
+
+  return value.map((item, index) => {
+    const normalized = normalize(item);
+    if (!normalized) {
+      throw new Error(`Backup ${label} entry ${index + 1} is malformed.`);
+    }
+    return normalized;
+  });
+};
+
+const normalizeBackup = (value: unknown): LocalBooksBackup => {
+  if (!isRecord(value)) {
+    throw new Error('Backup file must contain a JSON object.');
+  }
+
+  if (value.format !== BACKUP_FORMAT) {
+    throw new Error('Backup file is not a Local S-Corp Books backup.');
+  }
+
+  if (value.version !== BACKUP_VERSION) {
+    throw new Error(
+      `Backup version ${String(value.version)} is not supported by this app.`,
+    );
+  }
+
+  const exportedAt = requiredString(value, 'exportedAt');
+  if (!exportedAt) {
+    throw new Error('Backup file is missing an export timestamp.');
+  }
+
+  return {
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    exportedAt,
+    settings: normalizeSettings(value.settings),
+    transactions: normalizeBackupArray(
+      value.transactions,
+      'transactions',
+      normalizeTransactionForBackup,
+    ),
+    importBatches: normalizeBackupArray(
+      value.importBatches,
+      'import batches',
+      normalizeImportBatchForBackup,
+    ),
+  };
+};
+
+export const parseBackupJson = (text: string): LocalBooksBackup => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error('Backup file is not valid JSON.');
+  }
+
+  return normalizeBackup(parsed);
+};
+
+export const backupSummary = (backup: LocalBooksBackup): BackupSummary => ({
+  companyName: backup.settings.companyName,
+  exportedAt: backup.exportedAt,
+  transactionCount: backup.transactions.length,
+  importBatchCount: backup.importBatches.length,
+  categoryRuleCount: backup.settings.categoryRules.length,
+  customAccountCount: backup.settings.customAccounts.length,
 });
+
+export const backupFilenameFor = (
+  settings: CompanySettings,
+  exportedAt: string,
+) => {
+  const companySlug =
+    settings.companyName
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'local-scorp-books';
+  const date = exportedAt.slice(0, 10) || new Date().toISOString().slice(0, 10);
+
+  return `${companySlug}-backup-${date}.json`;
+};
 
 const openDatabase = (): Promise<IDBDatabase> =>
   new Promise((resolve, reject) => {
@@ -321,6 +590,16 @@ export const loadTransactions = async (): Promise<Transaction[]> => {
   } finally {
     database.close();
   }
+};
+
+export const loadImportBatches = async (): Promise<ImportBatch[]> => {
+  const batches = await storeRequest<ImportBatch[]>(
+    'importBatches',
+    'readonly',
+    (store) => store.getAll(),
+  );
+
+  return batches.sort((a, b) => b.importedAt.localeCompare(a.importedAt));
 };
 
 export const newTransactionsForImport = (
@@ -547,4 +826,42 @@ export const saveSettings = async (settings: CompanySettings): Promise<void> => 
   await storeRequest<IDBValidKey>('settings', 'readwrite', (store) =>
     store.put({ id: SETTINGS_KEY, value: settings }),
   );
+};
+
+export const createBackup = async (
+  exportedAt = new Date().toISOString(),
+): Promise<LocalBooksBackup> => ({
+  format: BACKUP_FORMAT,
+  version: BACKUP_VERSION,
+  exportedAt,
+  settings: await loadSettings(),
+  transactions: await loadTransactions(),
+  importBatches: await loadImportBatches(),
+});
+
+export const restoreBackup = async (
+  backup: LocalBooksBackup,
+): Promise<BackupSummary> => {
+  const normalizedBackup = normalizeBackup(backup);
+
+  await transactionRequest(
+    ['transactions', 'importBatches', 'settings'],
+    (stores) => {
+      stores.transactions.clear();
+      stores.importBatches.clear();
+      stores.settings.clear();
+      normalizedBackup.transactions.forEach((transaction) =>
+        stores.transactions.put(transaction),
+      );
+      normalizedBackup.importBatches.forEach((importBatch) =>
+        stores.importBatches.put(importBatch),
+      );
+      stores.settings.put({
+        id: SETTINGS_KEY,
+        value: normalizedBackup.settings,
+      });
+    },
+  );
+
+  return backupSummary(normalizedBackup);
 };

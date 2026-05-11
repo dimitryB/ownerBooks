@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   accountTypeLabels,
   accounts as predefinedAccounts,
@@ -18,6 +18,7 @@ import type {
   CustomAccountType,
   Transaction,
 } from '../domain/types';
+import type { BackupSummary } from '../lib/storage';
 
 interface SettingsProps {
   accounts: Account[];
@@ -25,6 +26,8 @@ interface SettingsProps {
   transactions: Transaction[];
   onSave: (settings: CompanySettings) => Promise<void>;
   onFlushLedgerAccount: (sourceAccountId: string) => Promise<number>;
+  onExportBackup: () => Promise<BackupSummary>;
+  onImportBackup: (file: File) => Promise<BackupSummary>;
 }
 
 const accountTypeLabel = (account: Account | CustomAccount) =>
@@ -55,12 +58,25 @@ const customAccountId = (name: string, accounts: Account[]) => {
 const transactionCountLabel = (count: number) =>
   `${count} transaction${count === 1 ? '' : 's'}`;
 
+const itemCountLabel = (count: number, singular: string) =>
+  `${count} ${singular}${count === 1 ? '' : 's'}`;
+
+const backupSummaryLabel = (summary: BackupSummary) =>
+  [
+    transactionCountLabel(summary.transactionCount),
+    itemCountLabel(summary.importBatchCount, 'import batch'),
+    itemCountLabel(summary.categoryRuleCount, 'learned rule'),
+    itemCountLabel(summary.customAccountCount, 'custom account'),
+  ].join(', ');
+
 export default function Settings({
   accounts,
   settings,
   transactions,
   onSave,
   onFlushLedgerAccount,
+  onExportBackup,
+  onImportBackup,
 }: SettingsProps) {
   const balanceSheetAccounts = useMemo(
     () => balanceSheetAccountsFor(accounts),
@@ -79,6 +95,10 @@ export default function Settings({
   const [ledgerFlushBusy, setLedgerFlushBusy] = useState(false);
   const [ledgerFlushStatus, setLedgerFlushStatus] = useState('');
   const [ledgerFlushError, setLedgerFlushError] = useState('');
+  const backupInputRef = useRef<HTMLInputElement>(null);
+  const [backupBusy, setBackupBusy] = useState<'export' | 'import'>();
+  const [backupStatus, setBackupStatus] = useState('');
+  const [backupError, setBackupError] = useState('');
   const ledgerCountsBySourceAccountId = useMemo(
     () =>
       transactions.reduce((counts, transaction) => {
@@ -243,6 +263,53 @@ export default function Settings({
     }
   };
 
+  const exportBackup = async () => {
+    setBackupBusy('export');
+    setBackupStatus('');
+    setBackupError('');
+    try {
+      const summary = await onExportBackup();
+      setBackupStatus(`Exported backup: ${backupSummaryLabel(summary)}.`);
+    } catch (caught) {
+      setBackupError(
+        caught instanceof Error ? caught.message : 'Unable to export backup.',
+      );
+    } finally {
+      setBackupBusy(undefined);
+    }
+  };
+
+  const importBackup = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) {
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Restore data from ${file.name}? This replaces the ledger, import history, learned rules, settings, custom accounts, and opening balances in this browser.`,
+    );
+    if (!confirmed) {
+      return;
+    }
+
+    setBackupBusy('import');
+    setBackupStatus('');
+    setBackupError('');
+    try {
+      const summary = await onImportBackup(file);
+      setBackupStatus(
+        `Restored ${summary.companyName} backup from ${summary.exportedAt}: ${backupSummaryLabel(summary)}.`,
+      );
+    } catch (caught) {
+      setBackupError(
+        caught instanceof Error ? caught.message : 'Unable to restore backup.',
+      );
+    } finally {
+      setBackupBusy(undefined);
+    }
+  };
+
   return (
     <section className="card">
       <h2>Settings</h2>
@@ -279,6 +346,37 @@ export default function Settings({
           </select>
         </label>
       </div>
+      <h3>Full Backup</h3>
+      <p>
+        Export or restore the complete browser-local data set: ledger, import
+        history, learned rules, settings, custom accounts, and opening balances.
+      </p>
+      <div className="inline-actions">
+        <button
+          type="button"
+          onClick={() => void exportBackup()}
+          disabled={backupBusy !== undefined}
+        >
+          {backupBusy === 'export' ? 'Exporting…' : 'Export full backup'}
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => backupInputRef.current?.click()}
+          disabled={backupBusy !== undefined}
+        >
+          {backupBusy === 'import' ? 'Restoring…' : 'Restore from backup'}
+        </button>
+        <input
+          ref={backupInputRef}
+          type="file"
+          accept="application/json,.json"
+          onChange={(event) => void importBackup(event)}
+          className="file-input-hidden"
+        />
+      </div>
+      {backupStatus && <p className="success">{backupStatus}</p>}
+      {backupError && <p className="warning">{backupError}</p>}
       <h3>Ledger Maintenance</h3>
       <p>
         Flush imported transactions for one source account before reimporting.

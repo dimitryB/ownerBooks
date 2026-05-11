@@ -449,6 +449,10 @@ select option {
   gap: 0.5rem;
 }
 
+.file-input-hidden {
+  display: none;
+}
+
 .actions-row {
   justify-content: flex-end;
 }
