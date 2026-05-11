@@ -216,14 +216,17 @@ export default function App() {
     matchedCount: number,
     prompts: PendingTransferMatch[],
   ) => {
-    const messages = [
-      matchedCount > 0
-        ? `Matched ${matchedCount} transfer${
-            matchedCount === 1 ? '' : 's'
-          }.`
-        : '',
-      prompts.length > 0 ? 'Multiple transfer matches found.' : '',
-    ].filter(Boolean);
+    const messages: string[] = [];
+
+    if (matchedCount > 0) {
+      messages.push(
+        `Matched ${matchedCount} transfer${matchedCount === 1 ? '' : 's'}.`,
+      );
+    }
+
+    if (prompts.length > 0) {
+      messages.push('Multiple transfer matches found.');
+    }
 
     if (messages.length > 0) {
       setTransferMatchStatus(messages.join(' '));
@@ -690,9 +693,11 @@ export default function App() {
   };
 
   const handleDismissPendingTransferMatch = () => {
+    const remainingPromptCount = Math.max(pendingTransferMatches.length - 1, 0);
+
     setPendingTransferMatches((current) => current.slice(1));
     setTransferMatchStatus(
-      pendingTransferMatches.length > 1
+      remainingPromptCount > 0
         ? 'Multiple transfer matches found.'
         : 'Transfer left unmatched.',
     );
