@@ -61,8 +61,10 @@ const downloadJson = (filename: string, value: unknown) => {
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
+  document.body.appendChild(link);
   link.click();
-  URL.revokeObjectURL(url);
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
 };
 
 const prunePendingTransferMatches = (

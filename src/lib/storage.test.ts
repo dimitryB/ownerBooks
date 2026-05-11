@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import type { CategoryRule, CompanySettings, ImportBatch, Transaction } from '../domain/types';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type {
+  CategoryRule,
+  CompanySettings,
+  ImportBatch,
+  Transaction,
+} from '../domain/types';
 import {
   BACKUP_FORMAT,
   BACKUP_VERSION,
@@ -74,6 +79,10 @@ describe('importBatchWithCounts', () => {
 });
 
 describe('backup helpers', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const categoryRule: CategoryRule = {
     id: 'rule-software',
     pattern: 'github',
@@ -158,6 +167,19 @@ describe('backup helpers', () => {
     ).toThrow('transactions entry 1 is malformed');
   });
 
+  it('allows backups to restore ledger rows with empty descriptions', () => {
+    const parsed = parseBackupJson(
+      JSON.stringify({
+        ...backup,
+        transactions: [
+          { ...transaction('txn-empty-description'), description: '' },
+        ],
+      }),
+    );
+
+    expect(parsed.transactions[0].description).toBe('');
+  });
+
   it('builds readable dated backup filenames', () => {
     expect(
       backupFilenameFor(
@@ -165,5 +187,17 @@ describe('backup helpers', () => {
         '2026-05-10T12:00:00.000Z',
       ),
     ).toBe('acme-sons-llc-backup-2026-05-10.json');
+  });
+
+  it('falls back to today when a backup timestamp has no ISO date', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-15T12:00:00.000Z'));
+
+    expect(
+      backupFilenameFor(
+        { ...defaultSettings, companyName: 'Acme Books' },
+        'not-a-date',
+      ),
+    ).toBe('acme-books-backup-2026-06-15.json');
   });
 });

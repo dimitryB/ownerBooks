@@ -420,7 +420,9 @@ export const backupFilenameFor = (
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '') || 'local-scorp-books';
-  const date = exportedAt.slice(0, 10) || new Date().toISOString().slice(0, 10);
+  const date = /^\d{4}-\d{2}-\d{2}/.test(exportedAt)
+    ? exportedAt.slice(0, 10)
+    : new Date().toISOString().slice(0, 10);
 
   return `${companySlug}-backup-${date}.json`;
 };
@@ -842,26 +844,24 @@ export const createBackup = async (
 export const restoreBackup = async (
   backup: LocalBooksBackup,
 ): Promise<BackupSummary> => {
-  const normalizedBackup = normalizeBackup(backup);
-
   await transactionRequest(
     ['transactions', 'importBatches', 'settings'],
     (stores) => {
       stores.transactions.clear();
       stores.importBatches.clear();
       stores.settings.clear();
-      normalizedBackup.transactions.forEach((transaction) =>
+      backup.transactions.forEach((transaction) =>
         stores.transactions.put(transaction),
       );
-      normalizedBackup.importBatches.forEach((importBatch) =>
+      backup.importBatches.forEach((importBatch) =>
         stores.importBatches.put(importBatch),
       );
       stores.settings.put({
         id: SETTINGS_KEY,
-        value: normalizedBackup.settings,
+        value: backup.settings,
       });
     },
   );
 
-  return backupSummary(normalizedBackup);
+  return backupSummary(backup);
 };
