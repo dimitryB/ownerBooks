@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import {
   categorizationAccountsFor,
   defaultSourceAccountId,
   transferAccountId,
 } from '../domain/accounts';
 import type { Account, Transaction } from '../domain/types';
+import { transferMatchCandidatesFor } from '../domain/transfers';
 
 interface TransactionsTableProps {
   accounts: Account[];
@@ -15,15 +16,6 @@ interface TransactionsTableProps {
 
 type StatusFilter = 'all' | 'categorized' | 'uncategorized' | 'unmatched-transfer';
 
-const cents = (value: number) => Math.round(value * 100);
-
-const daysBetween = (first: string, second: string) =>
-  Math.abs(
-    (new Date(`${first}T00:00:00`).getTime() -
-      new Date(`${second}T00:00:00`).getTime()) /
-      86_400_000,
-  );
-
 export default function TransactionsTable({
   accounts,
   transactions,
@@ -33,6 +25,9 @@ export default function TransactionsTable({
   const [year, setYear] = useState('all');
   const [status, setStatus] = useState<StatusFilter>('all');
   const [search, setSearch] = useState('');
+  const [expandedTransactionId, setExpandedTransactionId] = useState<
+    string | undefined
+  >();
   const accountById = useMemo(
     () => new Map(accounts.map((account) => [account.id, account])),
     [accounts],
@@ -91,25 +86,47 @@ export default function TransactionsTable({
         )?.id
       : undefined;
 
-  const transferCandidates = (transaction: Transaction) =>
-    transactions
+  const transferCandidates = (transaction: Transaction) => {
+    const existingCounterpartId = transferCounterpartId(transaction);
+    const automaticCandidates = transferMatchCandidatesFor(
+      transaction,
+      transactions,
+      {
+        sameDayOnly: false,
+        maxDays: 14,
+      },
+    );
+    const automaticCandidateIds = new Set(
+      automaticCandidates.map((candidate) => candidate.id),
+    );
+
+    return transactions
       .filter((candidate) => {
         if (candidate.id === transaction.id) {
           return false;
         }
-        const existingCounterpartId = transferCounterpartId(transaction);
         if (candidate.id === existingCounterpartId) {
           return true;
         }
-        return (
-          !candidate.transferMatchId &&
-          (candidate.sourceAccountId ?? defaultSourceAccountId) !==
-            (transaction.sourceAccountId ?? defaultSourceAccountId) &&
-          cents(candidate.amount + transaction.amount) === 0 &&
-          daysBetween(candidate.date, transaction.date) <= 14
-        );
+        return automaticCandidateIds.has(candidate.id);
       })
       .sort((a, b) => a.date.localeCompare(b.date));
+  };
+
+  const isUnmatchedTransfer = (transaction: Transaction) =>
+    transaction.accountId === transferAccountId && !transaction.transferMatchId;
+
+  const transactionRowClassName = (transaction: Transaction) =>
+    [
+      !transaction.accountId ? 'uncategorized' : '',
+      isUnmatchedTransfer(transaction) ? 'unmatched-transfer' : '',
+    ]
+      .filter(Boolean)
+      .join(' ') || undefined;
+
+  const toggleExpanded = (id: string) => {
+    setExpandedTransactionId((current) => (current === id ? undefined : id));
+  };
 
   return (
     <section className="card">
@@ -157,80 +174,219 @@ export default function TransactionsTable({
               <th className="amount">Amount</th>
               <th>Account</th>
               <th>Categorized by</th>
-              <th>Transfer match</th>
-              <th>Source</th>
-              <th>External</th>
-              <th>Batch</th>
             </tr>
           </thead>
           <tbody>
-            {filtered.map((transaction) => (
-              <tr
-                key={transaction.id}
-                className={!transaction.accountId ? 'uncategorized' : undefined}
-              >
-                <td>{transaction.date}</td>
-                <td>{sourceAccountName(transaction.sourceAccountId)}</td>
-                <td>{transaction.description}</td>
-                <td className="amount">{transaction.amount.toFixed(2)}</td>
-                <td>
-                  <select
-                    value={transaction.accountId ?? ''}
-                    onChange={(event) =>
-                      void onAccountChange(
-                        transaction.id,
-                        event.target.value || undefined,
-                      )
-                    }
-                  >
-                    <option value="">Uncategorized</option>
-                    {categorizationAccounts.map((account) => (
-                      <option value={account.id} key={account.id}>
-                        {account.name}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td title={transaction.categorizationReason}>
-                  {categorizationLabel(transaction)}
-                </td>
-                <td>
-                  {transaction.accountId === transferAccountId ? (
-                    <select
-                      value={transferCounterpartId(transaction) ?? ''}
-                      onChange={(event) =>
-                        void onTransferMatch(
-                          transaction.id,
-                          event.target.value || undefined,
-                        )
-                      }
-                    >
-                      <option value="">Unmatched transfer</option>
-                      {transferCandidates(transaction).map((candidate) => (
-                        <option value={candidate.id} key={candidate.id}>
-                          {candidate.date} · {sourceAccountName(candidate.sourceAccountId)} ·{' '}
-                          {candidate.description} · {candidate.amount.toFixed(2)}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    '—'
+            {filtered.map((transaction) => {
+              const isExpanded = expandedTransactionId === transaction.id;
+              const counterpartId = transferCounterpartId(transaction);
+              const counterpart = counterpartId
+                ? transactions.find((candidate) => candidate.id === counterpartId)
+                : undefined;
+              const rawEntries = Object.entries(transaction.raw).filter(
+                ([, value]) => value.trim() !== '',
+              );
+
+              return (
+                <Fragment key={transaction.id}>
+                  <tr className={transactionRowClassName(transaction)}>
+                    <td>{transaction.date}</td>
+                    <td>{sourceAccountName(transaction.sourceAccountId)}</td>
+                    <td>
+                      <div className="transaction-description">
+                        <span>{transaction.description}</span>
+                        <button
+                          type="button"
+                          className="secondary detail-toggle"
+                          aria-label={
+                            isExpanded
+                              ? 'Hide transaction details'
+                              : 'Show transaction details'
+                          }
+                          aria-expanded={isExpanded}
+                          aria-controls={`transaction-details-${transaction.id}`}
+                          title={
+                            isExpanded
+                              ? 'Hide transaction details'
+                              : 'Show transaction details'
+                          }
+                          onClick={() => toggleExpanded(transaction.id)}
+                        >
+                          {isExpanded ? '-' : '+'}
+                        </button>
+                      </div>
+                    </td>
+                    <td className="amount">{transaction.amount.toFixed(2)}</td>
+                    <td>
+                      <select
+                        value={transaction.accountId ?? ''}
+                        onChange={(event) =>
+                          void onAccountChange(
+                            transaction.id,
+                            event.target.value || undefined,
+                          )
+                        }
+                      >
+                        <option value="">Uncategorized</option>
+                        {categorizationAccounts.map((account) => (
+                          <option value={account.id} key={account.id}>
+                            {account.name}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td title={transaction.categorizationReason}>
+                      {categorizationLabel(transaction)}
+                    </td>
+                  </tr>
+                  {isExpanded && (
+                    <tr className="transaction-detail-row">
+                      <td
+                        colSpan={6}
+                        id={`transaction-details-${transaction.id}`}
+                      >
+                        <div className="transaction-details">
+                          <div>
+                            <h3>Import Details</h3>
+                            <dl className="detail-grid">
+                              <div>
+                                <dt>Source file</dt>
+                                <dd>{transaction.sourceFile}</dd>
+                              </div>
+                              <div>
+                                <dt>Source row</dt>
+                                <dd>{transaction.sourceRow}</dd>
+                              </div>
+                              <div>
+                                <dt>Import batch</dt>
+                                <dd>{transaction.importBatchId}</dd>
+                              </div>
+                              <div>
+                                <dt>Source account ID</dt>
+                                <dd>
+                                  {transaction.sourceAccountId ??
+                                    defaultSourceAccountId}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt>Transaction ID</dt>
+                                <dd>{transaction.id}</dd>
+                              </div>
+                              <div>
+                                <dt>Created</dt>
+                                <dd>{transaction.createdAt}</dd>
+                              </div>
+                              <div>
+                                <dt>Updated</dt>
+                                <dd>{transaction.updatedAt}</dd>
+                              </div>
+                            </dl>
+                          </div>
+
+                          <div>
+                            <h3>Categorization Details</h3>
+                            <dl className="detail-grid">
+                              <div>
+                                <dt>Account ID</dt>
+                                <dd>{transaction.accountId || '—'}</dd>
+                              </div>
+                              <div>
+                                <dt>Categorization source</dt>
+                                <dd>{transaction.categorizationSource || '—'}</dd>
+                              </div>
+                              <div>
+                                <dt>Confidence</dt>
+                                <dd>
+                                  {transaction.categorizationConfidence !== undefined
+                                    ? `${Math.round(
+                                        transaction.categorizationConfidence * 100,
+                                      )}%`
+                                    : '—'}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt>Reason</dt>
+                                <dd>{transaction.categorizationReason || '—'}</dd>
+                              </div>
+                              <div>
+                                <dt>Rule ID</dt>
+                                <dd>{transaction.categoryRuleId || '—'}</dd>
+                              </div>
+                              <div>
+                                <dt>External type</dt>
+                                <dd>{transaction.externalType || '—'}</dd>
+                              </div>
+                              <div>
+                                <dt>External account</dt>
+                                <dd>{transaction.externalAccountName || '—'}</dd>
+                              </div>
+                              <div>
+                                <dt>Transfer match ID</dt>
+                                <dd>{transaction.transferMatchId || '—'}</dd>
+                              </div>
+                              <div>
+                                <dt>Matched transaction</dt>
+                                <dd>
+                                  {counterpart
+                                    ? `${counterpart.date} · ${sourceAccountName(
+                                        counterpart.sourceAccountId,
+                                      )} · ${
+                                        counterpart.description
+                                      } · ${counterpart.amount.toFixed(2)}`
+                                    : '—'}
+                                </dd>
+                              </div>
+                            </dl>
+                          </div>
+
+                          {transaction.accountId === transferAccountId && (
+                            <label className="field transfer-match-field">
+                              Transfer match
+                              <select
+                                value={counterpartId ?? ''}
+                                onChange={(event) =>
+                                  void onTransferMatch(
+                                    transaction.id,
+                                    event.target.value || undefined,
+                                  )
+                                }
+                              >
+                                <option value="">Unmatched transfer</option>
+                                {transferCandidates(transaction).map((candidate) => (
+                                  <option value={candidate.id} key={candidate.id}>
+                                    {candidate.date} ·{' '}
+                                    {sourceAccountName(candidate.sourceAccountId)} ·{' '}
+                                    {candidate.description} ·{' '}
+                                    {candidate.amount.toFixed(2)}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          )}
+
+                          {rawEntries.length > 0 && (
+                            <div>
+                              <h3>Raw CSV Fields</h3>
+                              <dl className="detail-grid raw-fields">
+                                {rawEntries.map(([field, value]) => (
+                                  <div key={field}>
+                                    <dt>{field}</dt>
+                                    <dd>{value}</dd>
+                                  </div>
+                                ))}
+                              </dl>
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
                   )}
-                </td>
-                <td>
-                  {transaction.sourceFile} row {transaction.sourceRow}
-                </td>
-                <td>
-                  {[transaction.externalType, transaction.externalAccountName]
-                    .filter(Boolean)
-                    .join(' / ') || '—'}
-                </td>
-                <td>{transaction.importBatchId}</td>
-              </tr>
-            ))}
+                </Fragment>
+              );
+            })}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={10}>No transactions match the current filters.</td>
+                <td colSpan={6}>No transactions match the current filters.</td>
               </tr>
             )}
           </tbody>

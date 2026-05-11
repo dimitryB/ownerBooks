@@ -16,6 +16,9 @@
   --warn-bg: rgb(255 196 87 / 10%);
   --warn-border: rgb(255 196 87 / 30%);
   --warn-text: #ffd388;
+  --transfer-bg: rgb(34 211 238 / 10%);
+  --transfer-border: rgb(34 211 238 / 30%);
+  --transfer-text: #8be9fb;
   --success: #34d399;
   --danger: #ff6b8a;
   --radius: 14px;
@@ -477,6 +480,86 @@ table {
   width: 100%;
 }
 
+.transaction-description {
+  align-items: flex-start;
+  display: flex;
+  gap: 0.5rem;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.transaction-description span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.detail-toggle {
+  border-radius: 8px;
+  flex: 0 0 auto;
+  font-size: 1rem;
+  height: 1.8rem;
+  justify-content: center;
+  line-height: 1;
+  min-height: 0;
+  padding: 0;
+  width: 1.8rem;
+}
+
+.transaction-detail-row td {
+  background: rgb(255 255 255 / 2.5%);
+  padding: 1rem;
+}
+
+.transaction-details {
+  display: grid;
+  gap: 1rem;
+}
+
+.transaction-details h3 {
+  color: var(--text-dim);
+  font-size: 0.78rem;
+  letter-spacing: 0.08em;
+  margin: 0 0 0.75rem;
+  text-transform: uppercase;
+}
+
+.detail-grid {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  margin: 0;
+}
+
+.detail-grid div {
+  background: rgb(0 0 0 / 18%);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.75rem;
+}
+
+.detail-grid dt {
+  color: var(--text-mute);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  margin-bottom: 0.35rem;
+  text-transform: uppercase;
+}
+
+.detail-grid dd {
+  color: var(--text);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.transfer-match-field {
+  max-width: 720px;
+}
+
+.raw-fields {
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
 th,
 td {
   border-bottom: 1px solid var(--border);
@@ -525,6 +608,19 @@ tr.uncategorized td {
 
 tr.uncategorized td:first-child {
   box-shadow: inset 3px 0 0 var(--warn-text);
+}
+
+tr.unmatched-transfer td {
+  background: linear-gradient(
+    90deg,
+    var(--transfer-bg) 0%,
+    rgb(34 211 238 / 4%) 60%,
+    transparent 100%
+  );
+}
+
+tr.unmatched-transfer td:first-child {
+  box-shadow: inset 3px 0 0 var(--transfer-text);
 }
 
 .section-heading {
