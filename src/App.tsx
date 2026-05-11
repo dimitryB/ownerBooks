@@ -4,7 +4,11 @@ import CsvImport from './components/CsvImport';
 import Reports from './components/Reports';
 import Settings from './components/Settings';
 import TransactionsTable from './components/TransactionsTable';
-import { buildAccounts, transferAccountId } from './domain/accounts';
+import {
+  buildAccounts,
+  defaultSourceAccountId,
+  transferAccountId,
+} from './domain/accounts';
 import {
   categorizeTransaction,
   learnCategoryRule,
@@ -18,6 +22,11 @@ import type {
   ImportBatch,
   Transaction,
 } from './domain/types';
+import {
+  matchCategorizedTransfers,
+  transferMatchIdFor,
+} from './domain/transfers';
+import type { TransferMatchPrompt } from './domain/transfers';
 import { suggestCategoriesWithOllama } from './lib/ollama';
 import {
   defaultSettings,
@@ -30,6 +39,46 @@ import {
 } from './lib/storage';
 
 type Tab = 'import' | 'transactions' | 'reports' | 'settings';
+
+type PendingTransferMatch = TransferMatchPrompt;
+
+const rowCountLabel = (count: number) => `${count} row${count === 1 ? '' : 's'}`;
+const transferCountLabel = (count: number) =>
+  `${count} imported transfer transaction${count === 1 ? '' : 's'}`;
+
+const prunePendingTransferMatches = (
+  prompts: PendingTransferMatch[],
+  availableTransactions: Transaction[],
+) => {
+  const availableTransactionById = new Map(
+    availableTransactions.map((transaction) => [transaction.id, transaction]),
+  );
+
+  return prompts
+    .map((prompt) => {
+      const promptTransaction = availableTransactionById.get(prompt.transactionId);
+      if (!promptTransaction || promptTransaction.transferMatchId) {
+        return undefined;
+      }
+
+      const candidateIds = prompt.candidateIds.filter((candidateId) => {
+        const candidate = availableTransactionById.get(candidateId);
+        return Boolean(candidate && !candidate.transferMatchId);
+      });
+      if (candidateIds.length === 0) {
+        return undefined;
+      }
+
+      return {
+        ...prompt,
+        candidateIds,
+        selectedCandidateId: candidateIds.includes(prompt.selectedCandidateId)
+          ? prompt.selectedCandidateId
+          : candidateIds[0],
+      };
+    })
+    .filter((prompt): prompt is PendingTransferMatch => Boolean(prompt));
+};
 
 const tabs: { id: Tab; label: string }[] = [
   { id: 'import', label: 'Import' },
@@ -49,7 +98,16 @@ export default function App() {
   >({});
   const [categorizationBusy, setCategorizationBusy] = useState(false);
   const [categorizationStatus, setCategorizationStatus] = useState('');
+  const [importStatus, setImportStatus] = useState('');
+  const [transferMatchStatus, setTransferMatchStatus] = useState('');
+  const [pendingTransferMatches, setPendingTransferMatches] = useState<
+    PendingTransferMatch[]
+  >([]);
   const chartAccounts = useMemo(() => buildAccounts(settings), [settings]);
+  const accountById = useMemo(
+    () => new Map(chartAccounts.map((account) => [account.id, account])),
+    [chartAccounts],
+  );
   const reviewSuggestions = useMemo(
     () =>
       Object.values(categorizationSuggestions).filter((suggestion) =>
@@ -60,6 +118,15 @@ export default function App() {
       ),
     [categorizationSuggestions, transactions],
   );
+
+  const sourceAccountName = (transaction: Transaction) =>
+    accountById.get(transaction.sourceAccountId ?? defaultSourceAccountId)?.name ??
+    'Checking';
+
+  const transactionLabel = (transaction: Transaction) =>
+    `${transaction.date} · ${sourceAccountName(transaction)} · ${
+      transaction.description
+    } · ${transaction.amount.toFixed(2)}`;
 
   useEffect(() => {
     const load = async () => {
@@ -80,11 +147,34 @@ export default function App() {
     void load();
   }, []);
 
+  useEffect(() => {
+    setPendingTransferMatches((current) =>
+      prunePendingTransferMatches(current, transactions),
+    );
+  }, [transactions]);
+
   const handleImport = async (
     batch: ImportBatch,
     importedTransactions: Transaction[],
   ) => {
     const importResult = await saveImport(batch, importedTransactions);
+    const { importedCount, skippedCount, matchedTransferCount = 0 } = importResult;
+    const importedStatus =
+      importedCount > 0
+        ? `Imported ${rowCountLabel(importedCount)} from ${batch.filename}`
+        : `No new rows imported from ${batch.filename}`;
+    const skippedStatus =
+      skippedCount > 0
+        ? `; skipped ${rowCountLabel(skippedCount)} already in the ledger`
+        : '';
+    const matchedStatus =
+      matchedTransferCount > 0
+        ? ` Matched ${transferCountLabel(matchedTransferCount)}.`
+        : '';
+
+    setImportStatus(`${importedStatus}${skippedStatus}.${matchedStatus}`);
+    setTransferMatchStatus('');
+    setPendingTransferMatches([]);
     setTransactions(await loadTransactions());
     setActiveTab('transactions');
     return importResult;
@@ -102,6 +192,45 @@ export default function App() {
       });
       return next;
     });
+  };
+
+  const queueTransferMatchPrompts = (prompts: PendingTransferMatch[]) => {
+    if (prompts.length === 0) {
+      return;
+    }
+
+    setPendingTransferMatches((current) => {
+      const promptedTransactionIds = new Set(
+        current.map((prompt) => prompt.transactionId),
+      );
+      return [
+        ...current,
+        ...prompts.filter(
+          (prompt) => !promptedTransactionIds.has(prompt.transactionId),
+        ),
+      ];
+    });
+  };
+
+  const setTransferMatchFeedback = (
+    matchedCount: number,
+    prompts: PendingTransferMatch[],
+  ) => {
+    const messages = [
+      matchedCount > 0
+        ? `Matched ${matchedCount} transfer${
+            matchedCount === 1 ? '' : 's'
+          }.`
+        : '',
+      prompts.length > 0 ? 'Multiple transfer matches found.' : '',
+    ].filter(Boolean);
+
+    if (messages.length > 0) {
+      setTransferMatchStatus(messages.join(' '));
+      return;
+    }
+
+    setTransferMatchStatus('');
   };
 
   const settingsWithLearnedRule = (
@@ -228,20 +357,31 @@ export default function App() {
           await saveSettings(nextSettings);
         }
         mergeTransactionUpdates(updates);
+        setTransferMatchStatus('');
         return;
       }
     }
 
-    const updates = [
+    const baseUpdates = [
       mainUpdate,
       ...similarRuleUpdates(accountId, id, nextSettings, now),
     ];
-    await saveTransactions(updates);
+    const transferMatchResult =
+      accountId === transferAccountId
+        ? matchCategorizedTransfers(baseUpdates, transactions, now)
+        : { updates: baseUpdates, matchedCount: 0, prompts: [] };
+
+    await saveTransactions(transferMatchResult.updates);
     if (nextSettings !== settings) {
       setSettings(nextSettings);
       await saveSettings(nextSettings);
     }
-    mergeTransactionUpdates(updates);
+    mergeTransactionUpdates(transferMatchResult.updates);
+    queueTransferMatchPrompts(transferMatchResult.prompts);
+    setTransferMatchFeedback(
+      transferMatchResult.matchedCount,
+      transferMatchResult.prompts,
+    );
   };
 
   const applyCategorizationSuggestions = async (
@@ -328,12 +468,23 @@ export default function App() {
       return;
     }
 
-    await saveTransactions(allUpdates);
+    const transferMatchResult = matchCategorizedTransfers(
+      allUpdates,
+      transactions,
+      now,
+    );
+
+    await saveTransactions(transferMatchResult.updates);
     if (nextSettings !== settings) {
       setSettings(nextSettings);
       await saveSettings(nextSettings);
     }
-    mergeTransactionUpdates(allUpdates);
+    mergeTransactionUpdates(transferMatchResult.updates);
+    queueTransferMatchPrompts(transferMatchResult.prompts);
+    setTransferMatchFeedback(
+      transferMatchResult.matchedCount,
+      transferMatchResult.prompts,
+    );
   };
 
   const handleSuggestCategories = async () => {
@@ -449,12 +600,11 @@ export default function App() {
           : []),
       ];
       await saveTransactions(updates);
-      setTransactions((current) =>
-        current.map((candidate) => {
-          const update = updates.find((item) => item.id === candidate.id);
-          return update ?? candidate;
-        }),
+      mergeTransactionUpdates(updates);
+      setPendingTransferMatches((current) =>
+        current.filter((prompt) => prompt.transactionId !== id),
       );
+      setTransferMatchStatus('Transfer match removed.');
       return;
     }
 
@@ -463,7 +613,7 @@ export default function App() {
       return;
     }
 
-    const transferMatchId = `transfer-${[id, matchId].sort().join('-')}`;
+    const transferMatchId = transferMatchIdFor(id, matchId);
     const matchExistingMatch = match.transferMatchId
       ? transactions.find(
           (candidate) =>
@@ -503,12 +653,54 @@ export default function App() {
     });
     const updates = Array.from(updatesById.values());
     await saveTransactions(updates);
-    setTransactions((current) =>
-      current.map((candidate) => {
-        const update = updates.find((item) => item.id === candidate.id);
-        return update ?? candidate;
-      }),
+    mergeTransactionUpdates(updates);
+    setPendingTransferMatches((current) =>
+      current.filter((prompt) => prompt.transactionId !== id),
     );
+    setTransferMatchStatus('Matched transfer.');
+  };
+
+  const handlePendingTransferMatchSelection = (candidateId: string) => {
+    setPendingTransferMatches((current) => {
+      const [activePrompt, ...rest] = current;
+      if (!activePrompt) {
+        return current;
+      }
+
+      return [
+        {
+          ...activePrompt,
+          selectedCandidateId: candidateId,
+        },
+        ...rest,
+      ];
+    });
+  };
+
+  const handleApplyPendingTransferMatch = async () => {
+    const activePrompt = pendingTransferMatches[0];
+    if (!activePrompt) {
+      return;
+    }
+
+    await handleTransferMatch(
+      activePrompt.transactionId,
+      activePrompt.selectedCandidateId,
+    );
+  };
+
+  const handleDismissPendingTransferMatch = () => {
+    setPendingTransferMatches((current) => current.slice(1));
+    setTransferMatchStatus(
+      pendingTransferMatches.length > 1
+        ? 'Multiple transfer matches found.'
+        : 'Transfer left unmatched.',
+    );
+  };
+
+  const clearTransactionStatus = () => {
+    setImportStatus('');
+    setTransferMatchStatus('');
   };
 
   const handleSettingsSave = async (nextSettings: CompanySettings) => {
@@ -541,6 +733,21 @@ export default function App() {
     );
     return deletedCount;
   };
+
+  const activeTransferMatchPrompt = pendingTransferMatches[0];
+  const activeTransferMatchTransaction = activeTransferMatchPrompt
+    ? transactions.find(
+        (transaction) =>
+          transaction.id === activeTransferMatchPrompt.transactionId,
+      )
+    : undefined;
+  const activeTransferMatchCandidates = activeTransferMatchPrompt
+    ? activeTransferMatchPrompt.candidateIds
+        .map((candidateId) =>
+          transactions.find((transaction) => transaction.id === candidateId),
+        )
+        .filter((transaction): transaction is Transaction => Boolean(transaction))
+    : [];
 
   return (
     <main className="app-shell">
@@ -597,6 +804,67 @@ export default function App() {
                 onApplyAllSuggestions={handleApplyAllSuggestions}
                 onRejectSuggestion={handleRejectSuggestion}
               />
+              {(importStatus || transferMatchStatus) && (
+                <div className="status-strip" role="status">
+                  <div>
+                    {importStatus && <p className="success">{importStatus}</p>}
+                    {transferMatchStatus && (
+                      <p className="success">{transferMatchStatus}</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={clearTransactionStatus}
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+              {activeTransferMatchPrompt && activeTransferMatchTransaction && (
+                <section className="card">
+                  <div className="section-heading">
+                    <div>
+                      <h2>Choose Transfer Match</h2>
+                      <p>
+                        Multiple matches were found for{' '}
+                        {transactionLabel(activeTransferMatchTransaction)}.
+                      </p>
+                    </div>
+                  </div>
+                  <label className="field">
+                    Potential match
+                    <select
+                      value={activeTransferMatchPrompt.selectedCandidateId}
+                      onChange={(event) =>
+                        handlePendingTransferMatchSelection(event.target.value)
+                      }
+                    >
+                      {activeTransferMatchCandidates.map((candidate) => (
+                        <option value={candidate.id} key={candidate.id}>
+                          {transactionLabel(candidate)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="actions-row">
+                    <button
+                      type="button"
+                      onClick={() => void handleApplyPendingTransferMatch()}
+                      disabled={activeTransferMatchCandidates.length === 0}
+                    >
+                      Match selected
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={handleDismissPendingTransferMatch}
+                    >
+                      Leave unmatched
+                    </button>
+                  </div>
+                </section>
+              )}
               <TransactionsTable
                 accounts={chartAccounts}
                 transactions={transactions}

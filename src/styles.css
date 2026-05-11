@@ -231,6 +231,22 @@ button.danger:hover:not(:disabled) {
   font-weight: 600;
 }
 
+.status-strip {
+  align-items: center;
+  background: rgb(52 211 153 / 8%);
+  border: 1px solid rgb(52 211 153 / 24%);
+  border-radius: var(--radius);
+  display: flex;
+  gap: 1rem;
+  justify-content: space-between;
+  margin-bottom: 1rem;
+  padding: 0.85rem 1rem;
+}
+
+.status-strip p {
+  margin: 0.2rem 0;
+}
+
 .hint {
   color: var(--text-mute);
   font-size: 0.875rem;

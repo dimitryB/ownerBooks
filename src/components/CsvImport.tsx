@@ -43,9 +43,6 @@ type ImportMode = 'bank' | 'quickbooks';
 const skipQuickBooksRows = '__skip__';
 
 const batchId = (filename: string) => `batch-${Date.now()}-${filename.replace(/\W+/g, '-')}`;
-const rowCountLabel = (count: number) => `${count} row${count === 1 ? '' : 's'}`;
-const transferCountLabel = (count: number) =>
-  `${count} transfer${count === 1 ? '' : 's'}`;
 
 export default function CsvImport({ accounts, settings, onImport }: CsvImportProps) {
   const [mode, setMode] = useState<ImportMode>('bank');
@@ -58,7 +55,6 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
     Record<string, string>
   >({});
   const [sourceAccountId, setSourceAccountId] = useState(defaultSourceAccountId);
-  const [status, setStatus] = useState('');
   const categorizationAccounts = useMemo(
     () => categorizationAccountsFor(accounts),
     [accounts],
@@ -195,7 +191,6 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
     setQuickBooksMapping(detectQuickBooksColumns(parsedFile.headers));
     setAccountMappings({});
     setSourceAccountMappings({});
-    setStatus('');
   };
 
   const updateMapping = (key: keyof ColumnMapping, value: string) => {
@@ -249,7 +244,7 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
       );
     });
 
-    const { importedCount, skippedCount, matchedTransferCount = 0 } = await onImport(
+    await onImport(
       {
         id,
         filename,
@@ -258,20 +253,6 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
       },
       transactions,
     );
-    const importStatus =
-      importedCount > 0
-        ? `Imported ${rowCountLabel(importedCount)} from ${filename}`
-        : `No new rows imported from ${filename}`;
-    const skippedStatus =
-      skippedCount > 0
-        ? `; skipped ${rowCountLabel(skippedCount)} already in the ledger`
-        : '';
-    const matchedStatus =
-      matchedTransferCount > 0
-        ? ` Matched ${transferCountLabel(matchedTransferCount)}.`
-        : '';
-
-    setStatus(`${importStatus}${skippedStatus}.${matchedStatus}`);
   };
 
   return (
@@ -540,7 +521,6 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
           >
             Import {rowsReadyToImport.length} valid rows
           </button>
-          {status && <p className="success">{status}</p>}
         </>
       )}
     </section>
