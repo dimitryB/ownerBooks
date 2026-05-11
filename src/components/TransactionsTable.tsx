@@ -16,6 +16,8 @@ interface TransactionsTableProps {
 
 type StatusFilter = 'all' | 'categorized' | 'uncategorized' | 'unmatched-transfer';
 
+const ledgerColumnCount = 6;
+
 export default function TransactionsTable({
   accounts,
   transactions,
@@ -242,7 +244,7 @@ export default function TransactionsTable({
                   {isExpanded && (
                     <tr className="transaction-detail-row">
                       <td
-                        colSpan={6}
+                        colSpan={ledgerColumnCount}
                         id={`transaction-details-${transaction.id}`}
                       >
                         <div className="transaction-details">
@@ -386,7 +388,9 @@ export default function TransactionsTable({
             })}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={6}>No transactions match the current filters.</td>
+                <td colSpan={ledgerColumnCount}>
+                  No transactions match the current filters.
+                </td>
               </tr>
             )}
           </tbody>
