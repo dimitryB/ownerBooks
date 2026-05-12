@@ -416,7 +416,7 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
             <div className="card nested">
               <h3>Map QuickBooks categories</h3>
               <p>
-                Optional: map QBO account names to this MVP chart now. Unmapped
+                Optional: map QBO account names to this app's chart now. Unmapped
                 rows import as uncategorized and can be assigned later.
               </p>
               <div className="mapping-grid">

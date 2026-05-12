@@ -315,6 +315,37 @@ button.danger:hover:not(:disabled) {
   margin-top: 1rem;
 }
 
+.modal-backdrop {
+  align-items: center;
+  backdrop-filter: blur(12px);
+  background: rgb(7 8 12 / 78%);
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  padding: 1rem;
+  position: fixed;
+  z-index: 10;
+}
+
+.modal-panel {
+  background: var(--bg-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  max-width: 520px;
+  padding: 1.5rem;
+  width: min(100%, 520px);
+}
+
+.modal-panel h2 {
+  margin-top: 0;
+}
+
+.modal-panel form {
+  display: grid;
+  gap: 1rem;
+}
+
 .mode-switch {
   background: var(--surface);
   border: 1px solid var(--border);

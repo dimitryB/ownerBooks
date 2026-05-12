@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import CategorizationReview from './components/CategorizationReview';
 import CsvImport from './components/CsvImport';
 import Reports from './components/Reports';
@@ -108,6 +108,16 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'settings', label: 'Settings' },
 ];
 
+const placeholderCompanyNames = new Set(['My Business', 'My S-Corp']);
+
+const isMissingCompanyName = (companyName: string) => {
+  const trimmed = companyName.trim();
+  return trimmed === '' || placeholderCompanyNames.has(trimmed);
+};
+
+const promptDraftForCompanyName = (companyName: string) =>
+  placeholderCompanyNames.has(companyName.trim()) ? '' : companyName.trim();
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<Tab>('import');
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -124,6 +134,9 @@ export default function App() {
   const [pendingTransferMatches, setPendingTransferMatches] = useState<
     PendingTransferMatch[]
   >([]);
+  const [companyNameDraft, setCompanyNameDraft] = useState('');
+  const [companyNamePromptError, setCompanyNamePromptError] = useState('');
+  const [companyNamePromptBusy, setCompanyNamePromptBusy] = useState(false);
   const chartAccounts = useMemo(() => buildAccounts(settings), [settings]);
   const accountById = useMemo(
     () => new Map(chartAccounts.map((account) => [account.id, account])),
@@ -158,6 +171,7 @@ export default function App() {
         ]);
         setTransactions(savedTransactions);
         setSettings(savedSettings);
+        setCompanyNameDraft(promptDraftForCompanyName(savedSettings.companyName));
       } catch (caught) {
         setError(caught instanceof Error ? caught.message : 'Unable to load local data.');
       } finally {
@@ -173,6 +187,12 @@ export default function App() {
       prunePendingTransferMatches(current, transactions),
     );
   }, [transactions]);
+
+  useEffect(() => {
+    if (isMissingCompanyName(settings.companyName)) {
+      setCompanyNameDraft(promptDraftForCompanyName(settings.companyName));
+    }
+  }, [settings.companyName]);
 
   const handleImport = async (
     batch: ImportBatch,
@@ -734,6 +754,33 @@ export default function App() {
     await saveSettings(nextSettings);
   };
 
+  const handleCompanyNameSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const companyName = companyNameDraft.trim();
+    if (!companyName) {
+      setCompanyNamePromptError('Enter a company name to continue.');
+      return;
+    }
+
+    const nextSettings = {
+      ...settings,
+      companyName,
+    };
+
+    setCompanyNamePromptBusy(true);
+    setCompanyNamePromptError('');
+    try {
+      await saveSettings(nextSettings);
+      setSettings(nextSettings);
+    } catch (caught) {
+      setCompanyNamePromptError(
+        caught instanceof Error ? caught.message : 'Unable to save company name.',
+      );
+    } finally {
+      setCompanyNamePromptBusy(false);
+    }
+  };
+
   const handleFlushLedgerAccount = async (sourceAccountId: string) => {
     const deletedCount = await flushLedgerForSourceAccount(sourceAccountId);
     let remainingTransactions: Transaction[];
@@ -798,24 +845,19 @@ export default function App() {
         )
         .filter((transaction): transaction is Transaction => Boolean(transaction))
     : [];
+  const needsCompanyName =
+    !loading && !error && isMissingCompanyName(settings.companyName);
+  const companyName = settings.companyName.trim();
 
   return (
     <main className="app-shell">
       <header className="hero">
         <div>
-          <p className="eyebrow">Local browser bookkeeping MVP</p>
-          <h1>Local S-Corp Books</h1>
-          <p>
-            Import bank CSVs, categorize S-corp transactions, and export
-            accountant-ready P&L and balance sheet summaries.
-          </p>
+          <p className="eyebrow">Owner Books</p>
+          <h1>{companyName || 'Owner Books'}</h1>
+          <p>Year-end books and accountant handoff summaries.</p>
         </div>
       </header>
-
-      <aside className="local-warning">
-        Data stays on this machine in browser storage. Export reports and keep
-        full backups before clearing site data or switching browsers.
-      </aside>
 
       <nav className="tabs" aria-label="Primary">
         {tabs.map((tab) => (
@@ -942,6 +984,44 @@ export default function App() {
             />
           )}
         </>
+      )}
+      {needsCompanyName && (
+        <div className="modal-backdrop">
+          <section
+            className="modal-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="company-name-title"
+          >
+            <form onSubmit={(event) => void handleCompanyNameSubmit(event)}>
+              <h2 id="company-name-title">Name Your Business</h2>
+              <p>
+                Owner Books uses this name in reports, backups, and accountant
+                handoff summaries.
+              </p>
+              <label className="field">
+                Company name
+                <input
+                  autoFocus
+                  value={companyNameDraft}
+                  onChange={(event) => {
+                    setCompanyNameDraft(event.target.value);
+                    setCompanyNamePromptError('');
+                  }}
+                  placeholder="Acme Studio LLC"
+                />
+              </label>
+              {companyNamePromptError && (
+                <p className="warning">{companyNamePromptError}</p>
+              )}
+              <div className="actions-row">
+                <button type="submit" disabled={companyNamePromptBusy}>
+                  {companyNamePromptBusy ? 'Saving…' : 'Continue'}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
       )}
     </main>
   );

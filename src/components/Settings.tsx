@@ -313,9 +313,8 @@ export default function Settings({
   return (
     <section className="card">
       <h2>Settings</h2>
-      <p className="warning">
-        Data is stored only in this browser using IndexedDB. Export reports and
-        keep backups before clearing browser data or switching devices.
+      <p className="hint">
+        Export a full backup before clearing site data or switching devices.
       </p>
       <div className="settings-grid">
         <label className="field">

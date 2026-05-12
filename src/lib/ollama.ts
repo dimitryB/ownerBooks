@@ -69,7 +69,7 @@ const promptFor = (transactions: Transaction[], accounts: Account[]) => {
   }));
 
   return [
-    'You categorize bookkeeping transactions for a local S-corp bookkeeping summary.',
+    'You categorize bookkeeping transactions for a solo-owner bookkeeping summary.',
     'Choose exactly one accountId from the provided chart of accounts for each transaction.',
     'Return strict JSON only: {"suggestions":[{"transactionId":"...","accountId":"...","confidence":0.0,"reason":"short reason","suggestedRulePattern":"merchant or pattern"}]}',
     'Use confidence from 0 to 1. If unsure, still choose the closest account with low confidence.',

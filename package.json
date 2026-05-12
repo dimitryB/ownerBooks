@@ -1,8 +1,13 @@
 {
-  "name": "local-scorp-accounting-mvp",
+  "name": "owner-books",
   "version": "0.1.0",
   "private": true,
+  "description": "Browser-local bookkeeping summaries for self-employed people and solo owners.",
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -12,15 +17,15 @@
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.8",
     "@fontsource/jetbrains-mono": "^5.2.8",
-    "@vitejs/plugin-react": "^5.0.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "vite": "^7.0.0"
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^5.0.0",
     "typescript": "^5.8.0",
+    "vite": "^7.0.0",
     "vitest": "^3.0.0"
   }
 }

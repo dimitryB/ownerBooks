@@ -1,0 +1,5 @@
+Date,Transaction Type,Num,Name,Memo/Description,Account,Split,Amount
+2026-02-01,Deposit,1001,Sample Client,Sample consulting payment,Checking,Sales,3200.00
+2026-02-03,Expense,2001,Sample Vendor,Sample software subscription,Checking,Software,-49.00
+2026-02-07,Transfer,3001,Owner,Sample transfer to savings,Checking,Savings,-500.00
+2026-02-07,Transfer,3001,Owner,Sample transfer from checking,Savings,Checking,500.00

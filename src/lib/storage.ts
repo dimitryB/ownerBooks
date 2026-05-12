@@ -21,11 +21,12 @@ import { stableTransactionId } from './csv';
 const DB_NAME = 'local-scorp-books';
 const DB_VERSION = 1;
 const SETTINGS_KEY = 'company-settings';
-export const BACKUP_FORMAT = 'local-scorp-books.backup' as const;
+export const BACKUP_FORMAT = 'owner-books.backup' as const;
+const LEGACY_BACKUP_FORMAT = 'local-scorp-books.backup';
 export const BACKUP_VERSION = 1 as const;
 
 export const defaultSettings: CompanySettings = {
-  companyName: 'My S-Corp',
+  companyName: '',
   taxYearStartMonth: 1,
   openingBalances: {},
   accountNameOverrides: {},
@@ -233,7 +234,7 @@ const normalizeSettings = (
 
   return {
     companyName:
-      optionalString(candidate.companyName) ?? defaultSettings.companyName,
+      optionalString(candidate.companyName)?.trim() ?? defaultSettings.companyName,
     taxYearStartMonth:
       taxYearStartMonth !== undefined &&
       Number.isInteger(taxYearStartMonth) &&
@@ -357,8 +358,8 @@ const normalizeBackup = (value: unknown): LocalBooksBackup => {
     throw new Error('Backup file must contain a JSON object.');
   }
 
-  if (value.format !== BACKUP_FORMAT) {
-    throw new Error('Backup file is not a Local S-Corp Books backup.');
+  if (value.format !== BACKUP_FORMAT && value.format !== LEGACY_BACKUP_FORMAT) {
+    throw new Error('Backup file is not an Owner Books backup.');
   }
 
   if (value.version !== BACKUP_VERSION) {
@@ -419,7 +420,7 @@ export const backupFilenameFor = (
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || 'local-scorp-books';
+      .replace(/^-|-$/g, '') || 'owner-books';
   const date = /^\d{4}-\d{2}-\d{2}/.test(exportedAt)
     ? exportedAt.slice(0, 10)
     : new Date().toISOString().slice(0, 10);

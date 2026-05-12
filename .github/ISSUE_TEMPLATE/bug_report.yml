@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a reproducible problem using fake data only.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please use synthetic examples only. Do not attach real bank exports, backup files, account numbers, taxpayer details, or private transaction data.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include a small fake CSV snippet when import behavior is involved.
+      placeholder: |
+        1. Go to...
+        2. Import...
+        3. See...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and version
+      placeholder: Chrome 125, Safari 17, Firefox 126
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional context

@@ -1,7 +1,7 @@
 # Agent Instructions
 
 ## Project Overview
-- This is a Vite + React + TypeScript app for local S-corp bookkeeping summaries.
+- This is a Vite + React + TypeScript app for local owner-operator bookkeeping summaries.
 - Data is browser-local only, using IndexedDB; do not introduce backend, auth, sync, or cloud storage unless explicitly requested.
 - The app imports bank/QuickBooks CSVs, supports manual categorization, and exports year-end P&L and balance sheet CSVs.
 

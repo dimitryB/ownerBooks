@@ -149,7 +149,7 @@ export default function Reports({ accounts, transactions, settings }: ReportsPro
       <div className="section-heading">
         <div>
           <h2>Reports</h2>
-          <p>{settings.companyName} accountant handoff summaries.</p>
+          <p>Accountant handoff summaries.</p>
         </div>
         <label className="field small">
           Tax year

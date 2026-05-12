@@ -139,6 +139,18 @@ describe('backup helpers', () => {
     });
   });
 
+  it('accepts backups exported before the Owner Books rename', () => {
+    const parsed = parseBackupJson(
+      JSON.stringify({
+        ...backup,
+        format: 'local-scorp-books.backup',
+      }),
+    );
+
+    expect(parsed.format).toBe(BACKUP_FORMAT);
+    expect(parsed.transactions).toEqual(backup.transactions);
+  });
+
   it('rejects files that are not supported backup JSON', () => {
     expect(() => parseBackupJson('not json')).toThrow('not valid JSON');
     expect(() =>
@@ -148,7 +160,7 @@ describe('backup helpers', () => {
           format: 'other-app.backup',
         }),
       ),
-    ).toThrow('not a Local S-Corp Books backup');
+    ).toThrow('not an Owner Books backup');
     expect(() =>
       parseBackupJson(
         JSON.stringify({

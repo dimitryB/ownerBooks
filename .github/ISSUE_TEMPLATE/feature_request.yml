@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest an improvement for the local bookkeeping workflow.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please keep requests within the project's local-first bookkeeping scope. Do not include private financial data.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What bookkeeping workflow is hard today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What would make the workflow better?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope notes
+      description: Note whether this changes reporting, import parsing, storage, or account mapping behavior.
