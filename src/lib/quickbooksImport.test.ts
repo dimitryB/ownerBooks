@@ -56,6 +56,25 @@ describe('normalizeQuickBooksRows', () => {
     expect(preview.rows.map((row) => row.amount)).toEqual([-59.99, 2500]);
   });
 
+  it('keeps physical source rows after blank lines and skipped totals', () => {
+    const parsed = parseCsv(
+      [
+        'Date,Transaction Type,Name,Memo/Description,Account,Amount',
+        '',
+        '01/03/2026,Expense,Adobe,Creative Cloud,Software & Subscriptions,-59.99',
+        'Total,,,,,-59.99',
+        '01/04/2026,Deposit,Client A,Consulting,Consulting Income,2500.00',
+      ].join('\n'),
+    );
+    const preview = normalizeQuickBooksRows(
+      parsed,
+      detectQuickBooksColumns(parsed.headers),
+    );
+
+    expect(preview.issues).toEqual([]);
+    expect(preview.rows.map((row) => row.sourceRow)).toEqual([3, 5]);
+  });
+
   it('reports invalid QuickBooks rows', () => {
     const parsed = parseCsv(
       'Date,Transaction Type,Name,Account,Amount\n01/99/2026,Expense,,Office Expense,0',

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   categorizationAccountsFor,
   defaultSourceAccountId,
@@ -10,6 +10,7 @@ import type {
   ColumnMapping,
   CompanySettings,
   ImportBatch,
+  NormalizedCsvRow,
   Transaction,
 } from '../domain/types';
 import {
@@ -82,29 +83,40 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
       ).sort((a, b) => a.localeCompare(b)),
     [preview.rows],
   );
-  const quickBooksRowsMissingAccount =
-    mode === 'quickbooks'
-      ? preview.rows.filter((row) => !row.externalAccountName).length
-      : 0;
-  const unmappedQuickBooksSourceAccounts =
-    mode === 'quickbooks'
-      ? externalAccountNames.filter((accountName) => !sourceAccountMappings[accountName])
-      : [];
-  const rowsReadyToImport =
-    mode === 'quickbooks'
-      ? preview.rows.filter(
-          (row) =>
-            row.externalAccountName &&
-            sourceAccountMappings[row.externalAccountName] &&
-            sourceAccountMappings[row.externalAccountName] !== skipQuickBooksRows,
-        )
-      : preview.rows;
+  const quickBooksRowsMissingAccount = useMemo(
+    () =>
+      mode === 'quickbooks'
+        ? preview.rows.filter((row) => !row.externalAccountName).length
+        : 0,
+    [mode, preview.rows],
+  );
+  const unmappedQuickBooksSourceAccounts = useMemo(
+    () =>
+      mode === 'quickbooks'
+        ? externalAccountNames.filter(
+            (accountName) => !sourceAccountMappings[accountName],
+          )
+        : [],
+    [externalAccountNames, mode, sourceAccountMappings],
+  );
+  const rowsReadyToImport = useMemo(
+    () =>
+      mode === 'quickbooks'
+        ? preview.rows.filter(
+            (row) =>
+              row.externalAccountName &&
+              sourceAccountMappings[row.externalAccountName] &&
+              sourceAccountMappings[row.externalAccountName] !== skipQuickBooksRows,
+          )
+        : preview.rows,
+    [mode, preview.rows, sourceAccountMappings],
+  );
 
   const accountName = (accountId: string | undefined) =>
     categorizationAccounts.find((account) => account.id === accountId)?.name;
 
-  const transactionFromRow = (
-    row: (typeof rowsReadyToImport)[number],
+  const transactionFromRow = useCallback((
+    row: NormalizedCsvRow,
     importBatchId: string,
     now: string,
   ): Transaction => {
@@ -137,27 +149,45 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
       createdAt: now,
       updatedAt: now,
     };
-  };
+  }, [
+    accountMappings,
+    filename,
+    mode,
+    sourceAccountId,
+    sourceAccountMappings,
+  ]);
 
-  const previewTransactions = rowsReadyToImport.map((row) =>
-    transactionFromRow(row, 'preview', ''),
+  const previewTransactions = useMemo(
+    () => rowsReadyToImport.map((row) => transactionFromRow(row, 'preview', '')),
+    [rowsReadyToImport, transactionFromRow],
   );
-  const previewTransactionByRow = new Map(
-    previewTransactions.map((transaction) => [transaction.sourceRow, transaction]),
+  const previewTransactionByRow = useMemo(
+    () =>
+      new Map(
+        previewTransactions.map((transaction) => [
+          transaction.sourceRow,
+          transaction,
+        ]),
+      ),
+    [previewTransactions],
   );
-  const ruleSuggestionEntries = previewTransactions.flatMap((transaction) => {
-    if (transaction.accountId) {
-      return [];
-    }
+  const ruleSuggestionByTransactionId = useMemo(() => {
+    const entries = previewTransactions.flatMap((transaction) => {
+      if (transaction.accountId) {
+        return [];
+      }
 
-    const suggestion = suggestCategoryFromRules(
-      transaction,
-      accounts,
-      settings.categoryRules,
-    );
-    return suggestion ? ([[transaction.id, suggestion]] as [string, CategorizationSuggestion][]) : [];
-  });
-  const ruleSuggestionByTransactionId = new Map(ruleSuggestionEntries);
+      const suggestion = suggestCategoryFromRules(
+        transaction,
+        accounts,
+        settings.categoryRules,
+      );
+      return suggestion
+        ? ([[transaction.id, suggestion]] as [string, CategorizationSuggestion][])
+        : [];
+    });
+    return new Map(entries);
+  }, [accounts, previewTransactions, settings.categoryRules]);
 
   const previewCategoryLabel = (sourceRow: number) => {
     const transaction = previewTransactionByRow.get(sourceRow);

@@ -4,7 +4,7 @@ import type {
   NormalizedCsvRow,
   ParsedCsv,
 } from '../domain/types';
-import { parseMoney } from './csv';
+import { amountFromMappedColumns, normalizeDate } from './csv';
 
 type QuickBooksColumn =
   | 'date'
@@ -37,44 +37,6 @@ const hints: Record<QuickBooksColumn, string[]> = {
   amount: ['amount'],
   debit: ['debit'],
   credit: ['credit'],
-};
-
-const normalizeDate = (value: string): string | undefined => {
-  const trimmed = value.trim();
-  const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-  const slashMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
-
-  let year: number;
-  let month: number;
-  let day: number;
-
-  if (isoMatch) {
-    year = Number(isoMatch[1]);
-    month = Number(isoMatch[2]);
-    day = Number(isoMatch[3]);
-  } else if (slashMatch) {
-    month = Number(slashMatch[1]);
-    day = Number(slashMatch[2]);
-    year = Number(slashMatch[3]);
-    if (year < 100) {
-      year += 2000;
-    }
-  } else {
-    return undefined;
-  }
-
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    return undefined;
-  }
-
-  return `${year.toString().padStart(4, '0')}-${month
-    .toString()
-    .padStart(2, '0')}-${day.toString().padStart(2, '0')}`;
 };
 
 export const detectQuickBooksColumns = (headers: string[]): QuickBooksMapping => {
@@ -118,24 +80,6 @@ const hasMeaningfulDescription = (
       (mapping.number && raw[mapping.number]?.trim()),
   );
 
-const amountFromQuickBooksRow = (
-  raw: Record<string, string>,
-  mapping: QuickBooksMapping,
-): number | undefined => {
-  if (mapping.amount) {
-    return parseMoney(raw[mapping.amount] ?? '');
-  }
-
-  const debit = mapping.debit ? parseMoney(raw[mapping.debit] ?? '') : undefined;
-  const credit = mapping.credit ? parseMoney(raw[mapping.credit] ?? '') : undefined;
-
-  if (debit === undefined && credit === undefined) {
-    return undefined;
-  }
-
-  return (credit ?? 0) - (debit ?? 0);
-};
-
 const isSummaryRow = (raw: Record<string, string>) =>
   Object.values(raw).some((value) => /^total\b/i.test(value.trim()));
 
@@ -146,17 +90,15 @@ export const normalizeQuickBooksRows = (
   const rows: NormalizedCsvRow[] = [];
   const issues: CsvValidationIssue[] = [];
 
-  parsed.rows.forEach((raw, index) => {
-    const sourceRow = index + 2;
-    if (
-      Object.values(raw).every((value) => value.trim() === '') ||
-      isSummaryRow(raw)
-    ) {
+  parsed.rows.forEach((parsedRow) => {
+    const sourceRow = parsedRow.sourceRow;
+    const raw = parsedRow.values;
+    if (isSummaryRow(raw)) {
       return;
     }
 
     const date = mapping.date ? normalizeDate(raw[mapping.date] ?? '') : undefined;
-    const amount = amountFromQuickBooksRow(raw, mapping);
+    const amount = amountFromMappedColumns(raw, mapping);
     const description = buildDescription(raw, mapping);
     const accountName =
       mapping.account && raw[mapping.account]?.trim()

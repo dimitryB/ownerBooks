@@ -165,7 +165,12 @@ export interface BalanceSheetReport {
 
 export interface ParsedCsv {
   headers: string[];
-  rows: Record<string, string>[];
+  rows: ParsedCsvRow[];
+}
+
+export interface ParsedCsvRow {
+  sourceRow: number;
+  values: Record<string, string>;
 }
 
 export interface ColumnMapping {

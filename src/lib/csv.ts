@@ -17,11 +17,35 @@ const columnHints: Record<keyof ColumnMapping, string[]> = {
   balance: ['balance', 'running balance'],
 };
 
+const hasValues = (row: string[]) => row.some((value) => value.trim() !== '');
+
+const uniqueHeaders = (headers: string[]) => {
+  const seen = new Map<string, number>();
+
+  return headers.map((header, index) => {
+    const base = header.trim() || `Column ${index + 1}`;
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return count === 1 ? base : `${base} (${count})`;
+  });
+};
+
 export const parseCsv = (text: string): ParsedCsv => {
-  const rows: string[][] = [];
+  const rows: { sourceRow: number; values: string[] }[] = [];
   let field = '';
   let row: string[] = [];
   let inQuotes = false;
+  let lineNumber = 1;
+  let rowSourceLine = 1;
+
+  const finishRow = (sourceRow: number) => {
+    row.push(field);
+    if (hasValues(row)) {
+      rows.push({ sourceRow, values: row });
+    }
+    field = '';
+    row = [];
+  };
 
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
@@ -39,29 +63,31 @@ export const parseCsv = (text: string): ParsedCsv => {
       if (char === '\r' && next === '\n') {
         index += 1;
       }
-      row.push(field);
-      if (row.some((value) => value.trim() !== '')) {
-        rows.push(row);
+      finishRow(rowSourceLine);
+      lineNumber += 1;
+      rowSourceLine = lineNumber;
+    } else if ((char === '\n' || char === '\r') && inQuotes) {
+      field += char;
+      if (char === '\r' && next === '\n') {
+        index += 1;
+        field += '\n';
       }
-      field = '';
-      row = [];
+      lineNumber += 1;
     } else {
       field += char;
     }
   }
 
-  row.push(field);
-  if (row.some((value) => value.trim() !== '')) {
-    rows.push(row);
-  }
+  finishRow(rowSourceLine);
 
-  const headers = rows[0]?.map((header) => header.trim()) ?? [];
-  const dataRows = rows.slice(1).map((values) =>
-    headers.reduce<Record<string, string>>((record, header, index) => {
-      record[header] = values[index]?.trim() ?? '';
+  const headers = uniqueHeaders(rows[0]?.values ?? []);
+  const dataRows = rows.slice(1).map((parsedRow) => ({
+    sourceRow: parsedRow.sourceRow,
+    values: headers.reduce<Record<string, string>>((record, header, index) => {
+      record[header] = parsedRow.values[index]?.trim() ?? '';
       return record;
     }, {}),
-  );
+  }));
 
   return { headers, rows: dataRows };
 };
@@ -93,6 +119,26 @@ export const parseMoney = (value: string): number | undefined => {
   }
 
   const negative = trimmed.startsWith('(') && trimmed.endsWith(')');
+  const withoutCurrency = trimmed.replace(/[$\s()]/g, '');
+  if (withoutCurrency.includes(',')) {
+    const commaGroups = withoutCurrency.split(',');
+    const isThousandsSeparated =
+      commaGroups.length > 1 &&
+      /^-?\d{1,3}$/.test(commaGroups[0]) &&
+      commaGroups.slice(1).every((group) => /^\d{3}$/.test(group));
+    const isThousandsWithDecimal =
+      commaGroups.length > 1 &&
+      /^-?\d{1,3}$/.test(commaGroups[0]) &&
+      commaGroups
+        .slice(1, -1)
+        .every((group) => /^\d{3}$/.test(group)) &&
+      /^\d{3}\.\d+$/.test(commaGroups[commaGroups.length - 1]);
+
+    if (!isThousandsSeparated && !isThousandsWithDecimal) {
+      return undefined;
+    }
+  }
+
   const cleaned = trimmed.replace(/[$,\s()]/g, '');
   const parsed = Number(cleaned);
 
@@ -103,7 +149,7 @@ export const parseMoney = (value: string): number | undefined => {
   return negative ? -parsed : parsed;
 };
 
-const normalizeDate = (value: string): string | undefined => {
+export const normalizeDate = (value: string): string | undefined => {
   const trimmed = value.trim();
   if (!trimmed) {
     return undefined;
@@ -145,9 +191,9 @@ const normalizeDate = (value: string): string | undefined => {
     .padStart(2, '0')}-${day.toString().padStart(2, '0')}`;
 };
 
-const amountFromRow = (
+export const amountFromMappedColumns = (
   row: Record<string, string>,
-  mapping: ColumnMapping,
+  mapping: Pick<ColumnMapping, 'amount' | 'debit' | 'credit'>,
 ): number | undefined => {
   if (mapping.amount) {
     return parseMoney(row[mapping.amount] ?? '');
@@ -170,17 +216,15 @@ export const normalizeCsvRows = (
   const issues: CsvValidationIssue[] = [];
   const rows: NormalizedCsvRow[] = [];
 
-  parsed.rows.forEach((raw, index) => {
-    const sourceRow = index + 2;
-    if (Object.values(raw).every((value) => value.trim() === '')) {
-      return;
-    }
+  parsed.rows.forEach((parsedRow) => {
+    const sourceRow = parsedRow.sourceRow;
+    const raw = parsedRow.values;
 
     const date = mapping.date ? normalizeDate(raw[mapping.date] ?? '') : undefined;
     const description = mapping.description
       ? (raw[mapping.description] ?? '').trim()
       : '';
-    const amount = amountFromRow(raw, mapping);
+    const amount = amountFromMappedColumns(raw, mapping);
     const rowIssues: string[] = [];
 
     if (!date) {
