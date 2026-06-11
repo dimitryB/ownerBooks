@@ -47,21 +47,50 @@ export default function TransactionsTable({
     [transactions],
   );
 
-  const filtered = transactions.filter((transaction) => {
-    const matchesYear = year === 'all' || transaction.date.startsWith(year);
-    const matchesStatus =
-      status === 'all' ||
-      (status === 'categorized' && transaction.accountId) ||
-      (status === 'uncategorized' && !transaction.accountId) ||
-      (status === 'unmatched-transfer' &&
-        transaction.accountId === transferAccountId &&
-        !transaction.transferMatchId);
-    const matchesSearch = transaction.description
-      .toLowerCase()
-      .includes(search.toLowerCase());
+  // Counterpart lookup is O(1) per row; a per-row scan over the full ledger
+  // made renders quadratic once the ledger grew past a few hundred rows.
+  const transferCounterpartById = useMemo(() => {
+    const groups = new Map<string, Transaction[]>();
+    transactions.forEach((transaction) => {
+      if (!transaction.transferMatchId) {
+        return;
+      }
+      groups.set(transaction.transferMatchId, [
+        ...(groups.get(transaction.transferMatchId) ?? []),
+        transaction,
+      ]);
+    });
 
-    return matchesYear && matchesStatus && matchesSearch;
-  });
+    const counterparts = new Map<string, Transaction>();
+    groups.forEach((group) => {
+      group.forEach((transaction) => {
+        const counterpart = group.find((candidate) => candidate.id !== transaction.id);
+        if (counterpart) {
+          counterparts.set(transaction.id, counterpart);
+        }
+      });
+    });
+    return counterparts;
+  }, [transactions]);
+
+  const filtered = useMemo(() => {
+    const loweredSearch = search.toLowerCase();
+    return transactions.filter((transaction) => {
+      const matchesYear = year === 'all' || transaction.date.startsWith(year);
+      const matchesStatus =
+        status === 'all' ||
+        (status === 'categorized' && transaction.accountId) ||
+        (status === 'uncategorized' && !transaction.accountId) ||
+        (status === 'unmatched-transfer' &&
+          transaction.accountId === transferAccountId &&
+          !transaction.transferMatchId);
+      const matchesSearch = transaction.description
+        .toLowerCase()
+        .includes(loweredSearch);
+
+      return matchesYear && matchesStatus && matchesSearch;
+    });
+  }, [transactions, year, status, search]);
 
   const sourceAccountName = (sourceAccountId: string | undefined) =>
     accountById.get(sourceAccountId ?? defaultSourceAccountId)?.name ?? 'Checking';
@@ -79,17 +108,8 @@ export default function TransactionsTable({
     return `${transaction.categorizationSource}${confidence}`;
   };
 
-  const transferCounterpartId = (transaction: Transaction) =>
-    transaction.transferMatchId
-      ? transactions.find(
-          (candidate) =>
-            candidate.id !== transaction.id &&
-            candidate.transferMatchId === transaction.transferMatchId,
-        )?.id
-      : undefined;
-
   const transferCandidates = (transaction: Transaction) => {
-    const existingCounterpartId = transferCounterpartId(transaction);
+    const existingCounterpartId = transferCounterpartById.get(transaction.id)?.id;
     const automaticCandidates = transferMatchCandidatesFor(
       transaction,
       transactions,
@@ -181,10 +201,8 @@ export default function TransactionsTable({
           <tbody>
             {filtered.map((transaction) => {
               const isExpanded = expandedTransactionId === transaction.id;
-              const counterpartId = transferCounterpartId(transaction);
-              const counterpart = counterpartId
-                ? transactions.find((candidate) => candidate.id === counterpartId)
-                : undefined;
+              const counterpart = transferCounterpartById.get(transaction.id);
+              const counterpartId = counterpart?.id;
               const rawEntries = Object.entries(transaction.raw).filter(
                 ([, value]) => value.trim() !== '',
               );
