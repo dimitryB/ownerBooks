@@ -22,7 +22,26 @@ interface RawSuggestion {
   suggestedRulePattern?: unknown;
 }
 
+export interface OllamaSuggestionResult {
+  suggestions: CategorizationSuggestion[];
+  batchErrors: string[];
+}
+
+// Generous per-batch ceiling: local models can be slow, but a hung server must
+// not leave the UI in a busy state forever.
+const OLLAMA_REQUEST_TIMEOUT_MS = 120_000;
+
 const cleanOllamaUrl = (url: string) => url.replace(/\/+$/, '');
+
+const ollamaErrorMessage = (caught: unknown): string => {
+  if (caught instanceof DOMException && caught.name === 'TimeoutError') {
+    return `Ollama request timed out after ${OLLAMA_REQUEST_TIMEOUT_MS / 1000}s.`;
+  }
+  if (caught instanceof TypeError) {
+    return 'Could not reach the Ollama server. Check the URL and that Ollama allows browser requests.';
+  }
+  return caught instanceof Error ? caught.message : 'Ollama request failed.';
+};
 
 const extractJson = (content: string): unknown => {
   try {
@@ -146,6 +165,7 @@ const fetchOllamaSuggestions = async (
 ): Promise<CategorizationSuggestion[]> => {
   const response = await fetch(`${cleanOllamaUrl(settings.ollamaUrl)}/api/chat`, {
     method: 'POST',
+    signal: AbortSignal.timeout(OLLAMA_REQUEST_TIMEOUT_MS),
     headers: {
       'Content-Type': 'application/json',
     },
@@ -182,20 +202,27 @@ export const suggestCategoriesWithOllama = async (
   transactions: Transaction[],
   accounts: Account[],
   settings: CategorizationSettings,
-): Promise<CategorizationSuggestion[]> => {
+): Promise<OllamaSuggestionResult> => {
   if (
     !settings.ollamaEnabled ||
     !settings.ollamaUrl.trim() ||
     !settings.ollamaModel.trim() ||
     transactions.length === 0
   ) {
-    return [];
+    return { suggestions: [], batchErrors: [] };
   }
 
+  // A failed batch must not throw away suggestions already collected from
+  // earlier batches; record the error and keep going.
   const suggestions: CategorizationSuggestion[] = [];
+  const batchErrors: string[] = [];
   for (const batch of chunk(transactions, settings.ollamaBatchSize)) {
-    suggestions.push(...(await fetchOllamaSuggestions(batch, accounts, settings)));
+    try {
+      suggestions.push(...(await fetchOllamaSuggestions(batch, accounts, settings)));
+    } catch (caught) {
+      batchErrors.push(ollamaErrorMessage(caught));
+    }
   }
 
-  return suggestions;
+  return { suggestions, batchErrors };
 };

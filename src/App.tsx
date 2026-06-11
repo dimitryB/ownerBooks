@@ -131,6 +131,7 @@ export default function App() {
   const [categorizationStatus, setCategorizationStatus] = useState('');
   const [importStatus, setImportStatus] = useState('');
   const [transferMatchStatus, setTransferMatchStatus] = useState('');
+  const [transactionActionError, setTransactionActionError] = useState('');
   const [pendingTransferMatches, setPendingTransferMatches] = useState<
     PendingTransferMatch[]
   >([]);
@@ -350,7 +351,24 @@ export default function App() {
       );
   };
 
-  const handleAccountChange = async (
+  // Wraps ledger writes triggered from row-level controls so a failed
+  // IndexedDB save surfaces in the status strip instead of vanishing as an
+  // unhandled rejection while the UI looks saved.
+  const runTransactionAction = async (
+    failureMessage: string,
+    action: () => Promise<void>,
+  ) => {
+    setTransactionActionError('');
+    try {
+      await action();
+    } catch (caught) {
+      setTransactionActionError(
+        caught instanceof Error ? `${failureMessage} ${caught.message}` : failureMessage,
+      );
+    }
+  };
+
+  const applyAccountChange = async (
     id: string,
     accountId: string | undefined,
   ) => {
@@ -427,6 +445,11 @@ export default function App() {
       transferMatchResult.prompts,
     );
   };
+
+  const handleAccountChange = (id: string, accountId: string | undefined) =>
+    runTransactionAction('Unable to save the category change.', () =>
+      applyAccountChange(id, accountId),
+    );
 
   const applyCategorizationSuggestions = async (
     suggestions: CategorizationSuggestion[],
@@ -548,12 +571,12 @@ export default function App() {
       const ollamaCandidates = uncategorized.filter(
         (transaction) => !ruleSuggestionIds.has(transaction.id),
       );
-      const llmSuggestions = await suggestCategoriesWithOllama(
+      const llmResult = await suggestCategoriesWithOllama(
         ollamaCandidates,
         chartAccounts,
         settings.categorization,
       );
-      const allSuggestions = [...ruleSuggestions, ...llmSuggestions];
+      const allSuggestions = [...ruleSuggestions, ...llmResult.suggestions];
       const autoApply = allSuggestions.filter((suggestion) =>
         shouldAutoApplySuggestion(suggestion, settings.categorization),
       );
@@ -572,14 +595,18 @@ export default function App() {
         });
         return next;
       });
+      const uniqueBatchErrors = Array.from(new Set(llmResult.batchErrors));
       setCategorizationStatus(
         [
           autoApply.length
             ? `Applied ${autoApply.length} high-confidence suggestion(s).`
             : '',
           review.length ? `Review ${review.length} suggestion(s).` : '',
-          allSuggestions.length === 0
+          allSuggestions.length === 0 && uniqueBatchErrors.length === 0
             ? 'No suggestions found. Check learned rules or Ollama settings.'
+            : '',
+          uniqueBatchErrors.length > 0
+            ? `${llmResult.batchErrors.length} Ollama batch(es) failed: ${uniqueBatchErrors.join(' ')}`
             : '',
         ]
           .filter(Boolean)
@@ -596,15 +623,15 @@ export default function App() {
     }
   };
 
-  const handleApplySuggestion = async (
-    suggestion: CategorizationSuggestion,
-  ) => {
-    await applyCategorizationSuggestions([suggestion], true);
-  };
+  const handleApplySuggestion = (suggestion: CategorizationSuggestion) =>
+    runTransactionAction('Unable to apply the suggestion.', () =>
+      applyCategorizationSuggestions([suggestion], true),
+    );
 
-  const handleApplyAllSuggestions = async () => {
-    await applyCategorizationSuggestions(reviewSuggestions, true);
-  };
+  const handleApplyAllSuggestions = () =>
+    runTransactionAction('Unable to apply the suggestions.', () =>
+      applyCategorizationSuggestions(reviewSuggestions, true),
+    );
 
   const handleRejectSuggestion = (transactionId: string) => {
     setCategorizationSuggestions((current) => {
@@ -614,7 +641,7 @@ export default function App() {
     });
   };
 
-  const handleTransferMatch = async (
+  const applyTransferMatch = async (
     id: string,
     matchId: string | undefined,
   ) => {
@@ -704,6 +731,11 @@ export default function App() {
     setTransferMatchStatus('Matched transfer.');
   };
 
+  const handleTransferMatch = (id: string, matchId: string | undefined) =>
+    runTransactionAction('Unable to save the transfer match.', () =>
+      applyTransferMatch(id, matchId),
+    );
+
   const handlePendingTransferMatchSelection = (candidateId: string) => {
     setPendingTransferMatches((current) => {
       const [activePrompt, ...rest] = current;
@@ -747,6 +779,7 @@ export default function App() {
   const clearTransactionStatus = () => {
     setImportStatus('');
     setTransferMatchStatus('');
+    setTransactionActionError('');
   };
 
   const handleSettingsSave = async (nextSettings: CompanySettings) => {
@@ -896,9 +929,12 @@ export default function App() {
                 onApplyAllSuggestions={handleApplyAllSuggestions}
                 onRejectSuggestion={handleRejectSuggestion}
               />
-              {(importStatus || transferMatchStatus) && (
+              {(importStatus || transferMatchStatus || transactionActionError) && (
                 <div className="status-strip" role="status">
                   <div>
+                    {transactionActionError && (
+                      <p className="warning">{transactionActionError}</p>
+                    )}
                     {importStatus && <p className="success">{importStatus}</p>}
                     {transferMatchStatus && (
                       <p className="success">{transferMatchStatus}</p>
