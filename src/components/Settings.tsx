@@ -69,6 +69,63 @@ const backupSummaryLabel = (summary: BackupSummary) =>
     itemCountLabel(summary.customAccountCount, 'custom account'),
   ].join(', ');
 
+interface CommittedNumberInputProps {
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number | string;
+  round?: boolean;
+  onCommit: (value: number) => void;
+}
+
+// Number input that keeps a local draft while the user types and only commits
+// a valid, clamped value on blur. Prevents a cleared or half-typed field from
+// saving as 0 (which would, e.g., auto-apply every suggestion when used for a
+// confidence threshold).
+function CommittedNumberInput({
+  value,
+  min,
+  max,
+  step,
+  round,
+  onCommit,
+}: CommittedNumberInputProps) {
+  const [draft, setDraft] = useState<string>();
+
+  const commitDraft = () => {
+    if (draft === undefined) {
+      return;
+    }
+
+    setDraft(undefined);
+    const parsed = Number(draft);
+    if (draft.trim() === '' || !Number.isFinite(parsed)) {
+      return;
+    }
+
+    const rounded = round ? Math.round(parsed) : parsed;
+    const clamped = Math.min(
+      max ?? Number.POSITIVE_INFINITY,
+      Math.max(min ?? Number.NEGATIVE_INFINITY, rounded),
+    );
+    if (clamped !== value) {
+      onCommit(clamped);
+    }
+  };
+
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={draft ?? String(value)}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commitDraft}
+    />
+  );
+}
+
 export default function Settings({
   accounts,
   settings,
@@ -123,12 +180,12 @@ export default function Settings({
     void onSave(next);
   };
 
-  const updateOpeningBalance = (accountId: string, value: string) => {
+  const updateOpeningBalance = (accountId: string, value: number) => {
     update({
       ...settings,
       openingBalances: {
         ...settings.openingBalances,
-        [accountId]: Number(value) || 0,
+        [accountId]: value,
       },
     });
   };
@@ -445,31 +502,25 @@ export default function Settings({
         </label>
         <label className="field">
           Rule auto-apply confidence
-          <input
-            type="number"
-            min="0"
-            max="1"
-            step="0.01"
+          <CommittedNumberInput
+            min={0}
+            max={1}
+            step={0.01}
             value={settings.categorization.ruleAutoApplyConfidence}
-            onChange={(event) =>
-              updateCategorization({
-                ruleAutoApplyConfidence: Number(event.target.value) || 0,
-              })
+            onCommit={(value) =>
+              updateCategorization({ ruleAutoApplyConfidence: value })
             }
           />
         </label>
         <label className="field">
           LLM auto-apply confidence
-          <input
-            type="number"
-            min="0"
-            max="1"
-            step="0.01"
+          <CommittedNumberInput
+            min={0}
+            max={1}
+            step={0.01}
             value={settings.categorization.llmAutoApplyConfidence}
-            onChange={(event) =>
-              updateCategorization({
-                llmAutoApplyConfidence: Number(event.target.value) || 0,
-              })
+            onCommit={(value) =>
+              updateCategorization({ llmAutoApplyConfidence: value })
             }
           />
         </label>
@@ -517,17 +568,13 @@ export default function Settings({
         </label>
         <label className="field">
           Ollama batch size
-          <input
-            type="number"
-            min="1"
-            max="100"
-            step="1"
+          <CommittedNumberInput
+            min={1}
+            max={100}
+            step={1}
+            round
             value={settings.categorization.ollamaBatchSize}
-            onChange={(event) =>
-              updateCategorization({
-                ollamaBatchSize: Number(event.target.value) || 1,
-              })
-            }
+            onCommit={(value) => updateCategorization({ ollamaBatchSize: value })}
           />
         </label>
       </div>
@@ -719,13 +766,10 @@ export default function Settings({
         {balanceSheetAccounts.map((account) => (
           <label className="field" key={account.id}>
             {account.name}
-            <input
-              type="number"
-              step="0.01"
+            <CommittedNumberInput
+              step={0.01}
               value={settings.openingBalances[account.id] ?? 0}
-              onChange={(event) =>
-                updateOpeningBalance(account.id, event.target.value)
-              }
+              onCommit={(value) => updateOpeningBalance(account.id, value)}
             />
           </label>
         ))}
