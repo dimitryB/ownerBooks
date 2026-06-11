@@ -557,10 +557,16 @@ export default function App() {
       const ollamaCandidates = uncategorized.filter(
         (transaction) => !ruleSuggestionIds.has(transaction.id),
       );
+      // The user's own already-categorized transactions are the strongest
+      // signal for a small local model; pass them as few-shot examples.
+      const categorizedExamples = transactions.filter(
+        (transaction) => transaction.accountId,
+      );
       const llmResult = await suggestCategoriesWithOllama(
         ollamaCandidates,
         chartAccounts,
         settings.categorization,
+        categorizedExamples,
       );
       const allSuggestions = [...ruleSuggestions, ...llmResult.suggestions];
       const autoApply = allSuggestions.filter((suggestion) =>

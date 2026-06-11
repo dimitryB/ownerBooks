@@ -32,7 +32,7 @@ export const normalizeCategoryPattern = (value: string) =>
     .replace(/\s+/g, ' ')
     .trim();
 
-const transactionSearchText = (transaction: Transaction) =>
+export const transactionSearchText = (transaction: Transaction) =>
   normalizeCategoryPattern(
     [
       transaction.description,
