@@ -55,6 +55,8 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
     Record<string, string>
   >({});
   const [sourceAccountId, setSourceAccountId] = useState(defaultSourceAccountId);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState('');
   const categorizationAccounts = useMemo(
     () => categorizationAccountsFor(accounts),
     [accounts],
@@ -210,6 +212,7 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
   const importRows = async () => {
     if (
       !filename ||
+      importBusy ||
       rowsReadyToImport.length === 0 ||
       preview.issues.length > 0 ||
       quickBooksRowsMissingAccount > 0 ||
@@ -244,15 +247,27 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
       );
     });
 
-    await onImport(
-      {
-        id,
-        filename,
-        importedAt: now,
-        rowCount: transactions.length,
-      },
-      transactions,
-    );
+    setImportBusy(true);
+    setImportError('');
+    try {
+      await onImport(
+        {
+          id,
+          filename,
+          importedAt: now,
+          rowCount: transactions.length,
+        },
+        transactions,
+      );
+    } catch (caught) {
+      setImportError(
+        caught instanceof Error
+          ? `Import failed; no rows were saved beyond this point. ${caught.message}`
+          : 'Import failed. Try again or reload the app.',
+      );
+    } finally {
+      setImportBusy(false);
+    }
   };
 
   return (
@@ -509,17 +524,21 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
             </table>
           </div>
 
+          {importError && <p className="warning">{importError}</p>}
           <button
             type="button"
             onClick={() => void importRows()}
             disabled={
+              importBusy ||
               rowsReadyToImport.length === 0 ||
               preview.issues.length > 0 ||
               quickBooksRowsMissingAccount > 0 ||
               unmappedQuickBooksSourceAccounts.length > 0
             }
           >
-            Import {rowsReadyToImport.length} valid rows
+            {importBusy
+              ? 'Importing…'
+              : `Import ${rowsReadyToImport.length} valid rows`}
           </button>
         </>
       )}
