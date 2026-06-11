@@ -43,6 +43,7 @@ import {
   saveTransactions,
 } from './lib/storage';
 import type { BackupSummary } from './lib/storage';
+import { downloadJson } from './lib/download';
 
 type Tab = 'import' | 'transactions' | 'reports' | 'settings';
 
@@ -51,21 +52,6 @@ type PendingTransferMatch = TransferMatchPrompt;
 const rowCountLabel = (count: number) => `${count} row${count === 1 ? '' : 's'}`;
 const transferCountLabel = (count: number) =>
   `${count} imported transfer transaction${count === 1 ? '' : 's'}`;
-
-const downloadJson = (filename: string, value: unknown) => {
-  const url = URL.createObjectURL(
-    new Blob([`${JSON.stringify(value, null, 2)}\n`], {
-      type: 'application/json',
-    }),
-  );
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
-};
 
 const prunePendingTransferMatches = (
   prompts: PendingTransferMatch[],
@@ -892,11 +878,13 @@ export default function App() {
         </div>
       </header>
 
-      <nav className="tabs" aria-label="Primary">
+      <nav className="tabs" role="tablist" aria-label="Primary">
         {tabs.map((tab) => (
           <button
             type="button"
             key={tab.id}
+            role="tab"
+            aria-selected={activeTab === tab.id}
             className={activeTab === tab.id ? 'active' : undefined}
             onClick={() => setActiveTab(tab.id)}
           >
@@ -995,6 +983,7 @@ export default function App() {
               )}
               <TransactionsTable
                 accounts={chartAccounts}
+                settings={settings}
                 transactions={transactions}
                 onAccountChange={handleAccountChange}
                 onTransferMatch={handleTransferMatch}

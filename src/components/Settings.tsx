@@ -1,4 +1,11 @@
-import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import {
   accountTypeLabels,
   accounts as predefinedAccounts,
@@ -8,6 +15,7 @@ import {
   defaultSourceAccountId,
   sourceAccountIdFor,
   sourceAccountsFor,
+  transferAccountId,
 } from '../domain/accounts';
 import type {
   Account,
@@ -126,6 +134,47 @@ function CommittedNumberInput({
   );
 }
 
+interface CommittedTextInputProps {
+  value: string;
+  ariaLabel?: string;
+  placeholder?: string;
+  onCommit: (value: string) => void;
+}
+
+function CommittedTextInput({
+  value,
+  ariaLabel,
+  placeholder,
+  onCommit,
+}: CommittedTextInputProps) {
+  const [draft, setDraft] = useState(value);
+
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  const commitDraft = () => {
+    if (draft !== value) {
+      onCommit(draft);
+    }
+  };
+
+  return (
+    <input
+      aria-label={ariaLabel}
+      value={draft}
+      placeholder={placeholder}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commitDraft}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          event.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
 export default function Settings({
   accounts,
   settings,
@@ -142,6 +191,11 @@ export default function Settings({
   const categorizationAccounts = useMemo(
     () => categorizationAccountsFor(accounts),
     [accounts],
+  );
+  const ruleTargetAccounts = useMemo(
+    () =>
+      categorizationAccounts.filter((account) => account.id !== transferAccountId),
+    [categorizationAccounts],
   );
   const sourceAccounts = useMemo(() => sourceAccountsFor(accounts), [accounts]);
   const [newAccountName, setNewAccountName] = useState('');
@@ -191,27 +245,14 @@ export default function Settings({
   };
 
   const updatePredefinedAccountName = (account: Account, name: string) => {
+    const trimmed = name.trim();
     const accountNameOverrides = { ...settings.accountNameOverrides };
-    if (name === account.name) {
+    if (trimmed === '' || trimmed === account.name) {
       delete accountNameOverrides[account.id];
     } else {
-      accountNameOverrides[account.id] = name;
+      accountNameOverrides[account.id] = trimmed;
     }
 
-    update({
-      ...settings,
-      accountNameOverrides,
-    });
-  };
-
-  const cleanPredefinedAccountName = (account: Account) => {
-    const name = settings.accountNameOverrides[account.id];
-    if (name === undefined || name.trim() !== '') {
-      return;
-    }
-
-    const accountNameOverrides = { ...settings.accountNameOverrides };
-    delete accountNameOverrides[account.id];
     update({
       ...settings,
       accountNameOverrides,
@@ -219,21 +260,11 @@ export default function Settings({
   };
 
   const updateCustomAccountName = (accountId: string, name: string) => {
+    const trimmed = name.trim() || 'Untitled Account';
     update({
       ...settings,
       customAccounts: settings.customAccounts.map((account) =>
-        account.id === accountId ? { ...account, name } : account,
-      ),
-    });
-  };
-
-  const cleanCustomAccountName = (accountId: string) => {
-    update({
-      ...settings,
-      customAccounts: settings.customAccounts.map((account) =>
-        account.id === accountId && account.name.trim() === ''
-          ? { ...account, name: 'Untitled Account' }
-          : account,
+        account.id === accountId ? { ...account, name: trimmed } : account,
       ),
     });
   };
@@ -376,10 +407,10 @@ export default function Settings({
       <div className="settings-grid">
         <label className="field">
           Company name
-          <input
+          <CommittedTextInput
             value={settings.companyName}
-            onChange={(event) =>
-              update({ ...settings, companyName: event.target.value })
+            onCommit={(value) =>
+              update({ ...settings, companyName: value.trim() })
             }
           />
         </label>
@@ -548,20 +579,20 @@ export default function Settings({
         </label>
         <label className="field">
           Ollama URL
-          <input
+          <CommittedTextInput
             value={settings.categorization.ollamaUrl}
-            onChange={(event) =>
-              updateCategorization({ ollamaUrl: event.target.value })
+            onCommit={(value) =>
+              updateCategorization({ ollamaUrl: value.trim() })
             }
             placeholder="http://ollama-host:11434"
           />
         </label>
         <label className="field">
           Ollama model
-          <input
+          <CommittedTextInput
             value={settings.categorization.ollamaModel}
-            onChange={(event) =>
-              updateCategorization({ ollamaModel: event.target.value })
+            onCommit={(value) =>
+              updateCategorization({ ollamaModel: value.trim() })
             }
             placeholder="llama3.1"
           />
@@ -611,10 +642,10 @@ export default function Settings({
                     />
                   </td>
                   <td>
-                    <input
+                    <CommittedTextInput
                       value={rule.pattern}
-                      onChange={(event) =>
-                        updateRule(rule.id, { pattern: event.target.value })
+                      onCommit={(value) =>
+                        updateRule(rule.id, { pattern: value.trim() })
                       }
                     />
                   </td>
@@ -625,7 +656,14 @@ export default function Settings({
                         updateRule(rule.id, { accountId: event.target.value })
                       }
                     >
-                      {categorizationAccounts.map((account) => (
+                      {!ruleTargetAccounts.some(
+                        (account) => account.id === rule.accountId,
+                      ) && (
+                        <option value={rule.accountId}>
+                          Unavailable rule account
+                        </option>
+                      )}
+                      {ruleTargetAccounts.map((account) => (
                         <option value={account.id} key={account.id}>
                           {account.name}
                         </option>
@@ -697,13 +735,10 @@ export default function Settings({
             {predefinedAccounts.map((account) => (
               <tr key={account.id}>
                 <td>
-                  <input
+                  <CommittedTextInput
                     aria-label={`${account.name} account name`}
                     value={settings.accountNameOverrides[account.id] ?? account.name}
-                    onBlur={() => cleanPredefinedAccountName(account)}
-                    onChange={(event) =>
-                      updatePredefinedAccountName(account, event.target.value)
-                    }
+                    onCommit={(value) => updatePredefinedAccountName(account, value)}
                   />
                 </td>
                 <td>{accountTypeLabel(account)}</td>
@@ -713,13 +748,10 @@ export default function Settings({
             {settings.customAccounts.map((account) => (
               <tr key={account.id}>
                 <td>
-                  <input
+                  <CommittedTextInput
                     aria-label={`${account.name} account name`}
                     value={account.name}
-                    onBlur={() => cleanCustomAccountName(account.id)}
-                    onChange={(event) =>
-                      updateCustomAccountName(account.id, event.target.value)
-                    }
+                    onCommit={(value) => updateCustomAccountName(account.id, value)}
                   />
                 </td>
                 <td>{accountTypeLabel(account)}</td>

@@ -4,11 +4,13 @@ import {
   defaultSourceAccountId,
   transferAccountId,
 } from '../domain/accounts';
-import type { Account, Transaction } from '../domain/types';
+import { fiscalYearOf } from '../domain/reporting';
+import type { Account, CompanySettings, Transaction } from '../domain/types';
 import { transferMatchCandidatesFor } from '../domain/transfers';
 
 interface TransactionsTableProps {
   accounts: Account[];
+  settings: CompanySettings;
   transactions: Transaction[];
   onAccountChange: (id: string, accountId: string | undefined) => Promise<void>;
   onTransferMatch: (id: string, matchId: string | undefined) => Promise<void>;
@@ -20,6 +22,7 @@ const ledgerColumnCount = 6;
 
 export default function TransactionsTable({
   accounts,
+  settings,
   transactions,
   onAccountChange,
   onTransferMatch,
@@ -42,9 +45,13 @@ export default function TransactionsTable({
   const years = useMemo(
     () =>
       Array.from(
-        new Set(transactions.map((transaction) => transaction.date.slice(0, 4))),
-      ).sort((a, b) => b.localeCompare(a)),
-    [transactions],
+        new Set(
+          transactions.map((transaction) =>
+            fiscalYearOf(transaction.date, settings.taxYearStartMonth),
+          ),
+        ),
+      ).sort((a, b) => b - a),
+    [transactions, settings.taxYearStartMonth],
   );
 
   // Counterpart lookup is O(1) per row; a per-row scan over the full ledger
@@ -76,7 +83,9 @@ export default function TransactionsTable({
   const filtered = useMemo(() => {
     const loweredSearch = search.toLowerCase();
     return transactions.filter((transaction) => {
-      const matchesYear = year === 'all' || transaction.date.startsWith(year);
+      const matchesYear =
+        year === 'all' ||
+        fiscalYearOf(transaction.date, settings.taxYearStartMonth) === Number(year);
       const matchesStatus =
         status === 'all' ||
         (status === 'categorized' && transaction.accountId) ||
@@ -90,7 +99,7 @@ export default function TransactionsTable({
 
       return matchesYear && matchesStatus && matchesSearch;
     });
-  }, [transactions, year, status, search]);
+  }, [transactions, year, status, search, settings.taxYearStartMonth]);
 
   const sourceAccountName = (sourceAccountId: string | undefined) =>
     accountById.get(sourceAccountId ?? defaultSourceAccountId)?.name ?? 'Checking';

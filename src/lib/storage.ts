@@ -690,43 +690,6 @@ export const saveImport = async (
   });
 };
 
-export const updateTransactionAccount = async (
-  id: string,
-  accountId: string | undefined,
-): Promise<Transaction | undefined> => {
-  const database = await openDatabase();
-
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction('transactions', 'readwrite');
-    const store = transaction.objectStore('transactions');
-    const getRequest = store.get(id);
-    let updated: Transaction | undefined;
-
-    getRequest.onerror = () => reject(getRequest.error);
-    getRequest.onsuccess = () => {
-      const existing = getRequest.result as Transaction | undefined;
-      if (!existing) {
-        return;
-      }
-
-      updated = {
-        ...existing,
-        accountId,
-        updatedAt: new Date().toISOString(),
-      };
-      store.put(updated);
-    };
-    transaction.oncomplete = () => {
-      database.close();
-      resolve(updated);
-    };
-    transaction.onerror = () => {
-      database.close();
-      reject(transaction.error);
-    };
-  });
-};
-
 export const saveTransactions = async (
   transactions: Transaction[],
 ): Promise<void> => {

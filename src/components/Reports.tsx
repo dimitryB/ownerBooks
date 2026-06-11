@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   buildBalanceSheetReport,
   buildProfitAndLossReport,
@@ -12,6 +12,7 @@ import type {
   ReportRow,
   Transaction,
 } from '../domain/types';
+import { downloadText } from '../lib/download';
 
 interface ReportsProps {
   accounts: Account[];
@@ -39,11 +40,15 @@ const formatMoney = (amount: number) =>
     currency: 'USD',
   });
 
-const reportRowsToCsv = (
+const neutralizeSpreadsheetFormula = (value: string) =>
+  /^[=+\-@]/.test(value) ? `'${value}` : value;
+
+export const reportRowsToCsv = (
   title: string,
   rows: { label: string; amount: number }[],
 ) => {
-  const escape = (value: string) => `"${value.replace(/"/g, '""')}"`;
+  const escape = (value: string) =>
+    `"${neutralizeSpreadsheetFormula(value).replace(/"/g, '""')}"`;
   return [
     escape(title),
     'Line,Amount',
@@ -52,12 +57,7 @@ const reportRowsToCsv = (
 };
 
 const downloadCsv = (filename: string, csv: string) => {
-  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
+  downloadText(filename, csv, 'text/csv');
 };
 
 function ReportTable({
@@ -138,6 +138,11 @@ export default function Reports({ accounts, transactions, settings }: ReportsPro
     [transactions, settings.taxYearStartMonth],
   );
   const [year, setYear] = useState(years[0] ?? currentYear);
+  useEffect(() => {
+    if (!years.includes(year)) {
+      setYear(years[0] ?? currentYear);
+    }
+  }, [year, years]);
   const profitAndLoss = buildProfitAndLossReport(transactions, accounts, settings, year);
   const balanceSheet = buildBalanceSheetReport(transactions, accounts, settings, year);
   const hasUncategorized =
