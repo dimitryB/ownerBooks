@@ -92,6 +92,7 @@ describe('backup helpers', () => {
     enabled: true,
     confidence: 0.95,
     useCount: 3,
+    overrideCount: 0,
     createdFromTransactionId: 'txn-1',
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-02T00:00:00.000Z',
@@ -190,6 +191,42 @@ describe('backup helpers', () => {
     );
 
     expect(parsed.transactions[0].description).toBe('');
+  });
+
+  it('normalizes missing category-rule override counts from legacy backups', () => {
+    const { overrideCount, ...legacyRule } = categoryRule;
+    const parsed = parseBackupJson(
+      JSON.stringify({
+        ...backup,
+        settings: {
+          ...settings,
+          categoryRules: [legacyRule],
+        },
+      }),
+    );
+
+    expect(parsed.settings.categoryRules[0].overrideCount).toBe(0);
+    expect(overrideCount).toBe(0);
+  });
+
+  it('floors and rounds restored category-rule override counts', () => {
+    const parsed = parseBackupJson(
+      JSON.stringify({
+        ...backup,
+        settings: {
+          ...settings,
+          categoryRules: [
+            { ...categoryRule, id: 'rule-negative-overrides', overrideCount: -2 },
+            { ...categoryRule, id: 'rule-rounded-overrides', overrideCount: '2.6' },
+          ],
+        },
+      }),
+    );
+
+    expect(parsed.settings.categoryRules.map((rule) => rule.overrideCount)).toEqual([
+      0,
+      3,
+    ]);
   });
 
   it('builds readable dated backup filenames', () => {

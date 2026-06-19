@@ -4,6 +4,9 @@ import {
   amountSignFor,
   categoryRuleMatches,
   learnCategoryRule,
+  llmCorroborationByMerchant,
+  merchantKeyFor,
+  recordRuleOverride,
   shouldAutoApplySuggestion,
   suggestCategoryFromRules,
   suggestedRulePatternFor,
@@ -42,6 +45,7 @@ const rule: CategoryRule = {
   enabled: true,
   confidence: 0.95,
   useCount: 2,
+  overrideCount: 0,
   createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z',
 };
@@ -101,12 +105,13 @@ describe('categorization rules', () => {
       accountId: 'software-expense',
       amountSign: 'negative',
       sourceAccountId: 'checking-cash',
+      overrideCount: 0,
     });
   });
 
-  it('increments an existing learned rule instead of duplicating it', () => {
+  it('increments and recovers an existing learned rule instead of duplicating it', () => {
     const learned = learnCategoryRule(
-      [rule],
+      [{ ...rule, confidence: 0.7, overrideCount: 2 }],
       transaction('Github subscription', -12),
       'software-expense',
       accounts,
@@ -116,6 +121,21 @@ describe('categorization rules', () => {
 
     expect(learned).toHaveLength(1);
     expect(learned[0].useCount).toBe(3);
+    expect(learned[0].confidence).toBeCloseTo(0.75);
+    expect(learned[0].overrideCount).toBe(2);
+  });
+
+  it('caps learned-rule confidence recovery at 0.95', () => {
+    const learned = learnCategoryRule(
+      [{ ...rule, confidence: 0.94 }],
+      transaction('Github subscription', -12),
+      'software-expense',
+      accounts,
+      '2026-01-02T00:00:00.000Z',
+      'github',
+    );
+
+    expect(learned[0].confidence).toBe(0.95);
   });
 
   it('honors auto-apply modes and thresholds', () => {
@@ -139,6 +159,16 @@ describe('categorization rules', () => {
         ...settings,
         mode: 'auto-high-confidence',
       }),
+    ).toBe(false);
+    expect(
+      shouldAutoApplySuggestion(
+        llmSuggestion,
+        {
+          ...settings,
+          mode: 'auto-high-confidence',
+        },
+        { llmCorroborated: true },
+      ),
     ).toBe(true);
     expect(
       shouldAutoApplySuggestion(learnedSuggestion, {
@@ -152,8 +182,97 @@ describe('categorization rules', () => {
     expect(suggestedRulePatternFor(transaction('ACH PAYMENT OPENAI API 0426', -5))).toBe(
       'openai api',
     );
+    expect(suggestedRulePatternFor(transaction('PAYPAL *GRUBHUB FOODDELIV', -21))).toBe(
+      'grubhub fooddeliv',
+    );
+    expect(suggestedRulePatternFor(transaction('PAYPAL', -21))).toBe('paypal');
     expect(amountSignFor(10)).toBe('positive');
     expect(amountSignFor(-10)).toBe('negative');
     expect(amountSignFor(0)).toBe('any');
+  });
+
+  it('builds merchant corroboration by normalized text and amount sign', () => {
+    const githubExpense = transaction('GITHUB', -10);
+    const githubRefund = transaction('GITHUB', 10);
+    const corroboration = llmCorroborationByMerchant([
+      { ...githubExpense, accountId: 'software-expense' },
+      { ...transaction('github', -25), accountId: 'meals-expense' },
+      { ...githubRefund, accountId: 'sales-income' },
+      transaction('uncategorized', -1),
+    ]);
+
+    expect(merchantKeyFor(githubExpense)).toBe('github|negative');
+    expect(merchantKeyFor(transaction('!!!', -1))).toBe('empty:-');
+    expect(corroboration.get(merchantKeyFor(githubExpense))).toEqual(
+      new Set(['software-expense', 'meals-expense']),
+    );
+    expect(corroboration.get(merchantKeyFor(githubRefund))).toEqual(
+      new Set(['sales-income']),
+    );
+  });
+
+  it('records rule overrides by explicit rule id', () => {
+    const rules = [rule];
+    const overridden = recordRuleOverride(
+      rules,
+      transaction('GITHUB MONTHLY PLAN', -12),
+      'software-expense',
+      '2026-01-03T00:00:00.000Z',
+      'rule-github',
+    );
+
+    expect(overridden).not.toBe(rules);
+    expect(overridden[0].confidence).toBeCloseTo(0.8);
+    expect(overridden[0]).toMatchObject({
+      overrideCount: 1,
+      enabled: true,
+      updatedAt: '2026-01-03T00:00:00.000Z',
+    });
+  });
+
+  it('records rule overrides by matching same-account rules when no id is available', () => {
+    const otherRule: CategoryRule = {
+      ...rule,
+      id: 'rule-starbucks',
+      pattern: 'starbucks',
+      accountId: 'meals-expense',
+    };
+    const overridden = recordRuleOverride(
+      [rule, otherRule],
+      transaction('GITHUB MONTHLY PLAN', -12),
+      'software-expense',
+      '2026-01-03T00:00:00.000Z',
+    );
+
+    expect(overridden[0].overrideCount).toBe(1);
+    expect(overridden[1]).toBe(otherRule);
+  });
+
+  it('disables repeatedly overridden rules and floors confidence at zero', () => {
+    const overridden = recordRuleOverride(
+      [{ ...rule, confidence: 0.1, overrideCount: 2 }],
+      transaction('GITHUB MONTHLY PLAN', -12),
+      'software-expense',
+      '2026-01-03T00:00:00.000Z',
+      'rule-github',
+    );
+
+    expect(overridden[0]).toMatchObject({
+      confidence: 0,
+      overrideCount: 3,
+      enabled: false,
+    });
+  });
+
+  it('returns the same rules reference when no override target matches', () => {
+    const rules = [rule];
+    expect(
+      recordRuleOverride(
+        rules,
+        transaction('STARBUCKS', -6),
+        'software-expense',
+        '2026-01-03T00:00:00.000Z',
+      ),
+    ).toBe(rules);
   });
 });

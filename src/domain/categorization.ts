@@ -23,6 +23,25 @@ const ignoredDescriptionTokens = new Set([
   'withdrawal',
 ]);
 
+const processorPrefixTokens = new Set([
+  'aplpay',
+  'applepay',
+  'cashapp',
+  'gpay',
+  'paypal',
+  'pp',
+  'py',
+  'sq',
+  'square',
+  'tst',
+  'venmo',
+  'wlfrg',
+  'zelle',
+]);
+
+const RULE_OVERRIDE_CONFIDENCE_PENALTY = 0.15;
+const RULE_OVERRIDE_DISABLE_COUNT = 3;
+
 export const normalizeCategoryPattern = (value: string) =>
   value
     .trim()
@@ -53,9 +72,16 @@ export const amountSignFor = (amount: number): CategoryRuleAmountSign => {
   return 'any';
 };
 
+export const merchantKeyFor = (transaction: Transaction) => {
+  const text = transactionSearchText(transaction);
+  return text
+    ? `${text}|${amountSignFor(transaction.amount)}`
+    : `empty:${transaction.id}`;
+};
+
 export const suggestedRulePatternFor = (transaction: Transaction) => {
   const normalized = transactionSearchText(transaction);
-  const tokens = normalized
+  const usableTokens = normalized
     .split(' ')
     .filter((token) => {
       if (token.length < 3 || ignoredDescriptionTokens.has(token)) {
@@ -63,6 +89,13 @@ export const suggestedRulePatternFor = (transaction: Transaction) => {
       }
       return !/^\d+$/.test(token);
     });
+  const firstNonPrefixIndex = usableTokens.findIndex(
+    (token) => !processorPrefixTokens.has(token),
+  );
+  const tokens =
+    firstNonPrefixIndex > 0
+      ? usableTokens.slice(firstNonPrefixIndex)
+      : usableTokens;
 
   return (tokens.slice(0, 3).join(' ') || normalized).slice(0, 60);
 };
@@ -146,6 +179,7 @@ export const suggestCategoriesFromRules = (
 export const shouldAutoApplySuggestion = (
   suggestion: CategorizationSuggestion,
   settings: CategorizationSettings,
+  context: { llmCorroborated?: boolean } = {},
 ) => {
   if (settings.mode === 'suggest-only') {
     return false;
@@ -157,8 +191,28 @@ export const shouldAutoApplySuggestion = (
 
   return (
     settings.mode === 'auto-high-confidence' &&
-    suggestion.confidence >= settings.llmAutoApplyConfidence
+    suggestion.confidence >= settings.llmAutoApplyConfidence &&
+    context.llmCorroborated === true
   );
+};
+
+export const llmCorroborationByMerchant = (
+  categorized: Transaction[],
+): Map<string, Set<string>> => {
+  const byMerchant = new Map<string, Set<string>>();
+  for (const transaction of categorized) {
+    if (!transaction.accountId) {
+      continue;
+    }
+    const key = merchantKeyFor(transaction);
+    const accountIds = byMerchant.get(key);
+    if (accountIds) {
+      accountIds.add(transaction.accountId);
+    } else {
+      byMerchant.set(key, new Set([transaction.accountId]));
+    }
+  }
+  return byMerchant;
 };
 
 const learnedRuleId = (
@@ -211,6 +265,7 @@ export const learnCategoryRule = (
         ? {
             ...rule,
             enabled: true,
+            confidence: Math.min(0.95, rule.confidence + 0.05),
             useCount: rule.useCount + 1,
             updatedAt: now,
           }
@@ -229,11 +284,56 @@ export const learnCategoryRule = (
       enabled: true,
       confidence: 0.95,
       useCount: 1,
+      overrideCount: 0,
       createdFromTransactionId: transaction.id,
       createdAt: now,
       updatedAt: now,
     },
   ];
+};
+
+export const recordRuleOverride = (
+  rules: CategoryRule[],
+  transaction: Transaction,
+  rejectedAccountId: string,
+  now: string,
+  ruleId?: string,
+): CategoryRule[] => {
+  const targetIds = new Set<string>();
+  const ruleById = new Map(rules.map((rule) => [rule.id, rule]));
+  const explicitRule = ruleId ? ruleById.get(ruleId) : undefined;
+
+  if (explicitRule?.accountId === rejectedAccountId) {
+    targetIds.add(explicitRule.id);
+  } else {
+    for (const rule of rules) {
+      if (
+        rule.accountId === rejectedAccountId &&
+        categoryRuleMatches(rule, transaction)
+      ) {
+        targetIds.add(rule.id);
+      }
+    }
+  }
+
+  if (targetIds.size === 0) {
+    return rules;
+  }
+
+  return rules.map((rule) => {
+    if (!targetIds.has(rule.id)) {
+      return rule;
+    }
+    const overrideCount = rule.overrideCount + 1;
+    return {
+      ...rule,
+      confidence: Math.max(0, rule.confidence - RULE_OVERRIDE_CONFIDENCE_PENALTY),
+      overrideCount,
+      enabled:
+        overrideCount >= RULE_OVERRIDE_DISABLE_COUNT ? false : rule.enabled,
+      updatedAt: now,
+    };
+  });
 };
 
 export const categorizeTransaction = (

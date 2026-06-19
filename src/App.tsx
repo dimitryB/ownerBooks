@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import CategorizationReview from './components/CategorizationReview';
 import CsvImport from './components/CsvImport';
 import Reports from './components/Reports';
@@ -12,6 +12,9 @@ import {
 import {
   categorizeTransaction,
   learnCategoryRule,
+  llmCorroborationByMerchant,
+  merchantKeyFor,
+  recordRuleOverride,
   shouldAutoApplySuggestion,
   suggestCategoriesFromRules,
   suggestCategoryFromRules,
@@ -124,6 +127,7 @@ export default function App() {
   const [companyNameDraft, setCompanyNameDraft] = useState('');
   const [companyNamePromptError, setCompanyNamePromptError] = useState('');
   const [companyNamePromptBusy, setCompanyNamePromptBusy] = useState(false);
+  const categorizationAbortRef = useRef<AbortController | null>(null);
   const chartAccounts = useMemo(() => buildAccounts(settings), [settings]);
   const accountById = useMemo(
     () => new Map(chartAccounts.map((account) => [account.id, account])),
@@ -364,13 +368,33 @@ export default function App() {
       return;
     }
 
-    const nextSettings = settingsWithLearnedRule(
+    let nextSettings = settingsWithLearnedRule(
       settings,
       existing,
       accountId,
       now,
       categorizationSuggestions[id],
     );
+    if (
+      existing.accountId &&
+      existing.accountId !== accountId &&
+      (existing.categorizationSource === 'learned-rule' ||
+        existing.categorizationSource === 'llm')
+    ) {
+      const nextRules = recordRuleOverride(
+        nextSettings.categoryRules,
+        existing,
+        existing.accountId,
+        now,
+        existing.categoryRuleId,
+      );
+      if (nextRules !== nextSettings.categoryRules) {
+        nextSettings = {
+          ...nextSettings,
+          categoryRules: nextRules,
+        };
+      }
+    }
     const mainUpdate = categorizeTransaction(
       existing,
       accountId,
@@ -541,6 +565,8 @@ export default function App() {
   };
 
   const handleSuggestCategories = async () => {
+    const abortController = new AbortController();
+    categorizationAbortRef.current = abortController;
     setCategorizationBusy(true);
     setCategorizationStatus('');
 
@@ -562,16 +588,40 @@ export default function App() {
       const categorizedExamples = transactions.filter(
         (transaction) => transaction.accountId,
       );
+      const llmCorroboration =
+        llmCorroborationByMerchant(categorizedExamples);
+      const transactionById = new Map(
+        uncategorized.map((transaction) => [transaction.id, transaction]),
+      );
       const llmResult = await suggestCategoriesWithOllama(
         ollamaCandidates,
         chartAccounts,
         settings.categorization,
         categorizedExamples,
+        {
+          signal: abortController.signal,
+          onProgress: (completedBatches, totalBatches) =>
+            setCategorizationStatus(
+              `Asking Ollama: batch ${completedBatches} of ${totalBatches}…`,
+            ),
+        },
       );
       const allSuggestions = [...ruleSuggestions, ...llmResult.suggestions];
-      const autoApply = allSuggestions.filter((suggestion) =>
-        shouldAutoApplySuggestion(suggestion, settings.categorization),
-      );
+      const autoApply = allSuggestions.filter((suggestion) => {
+        const suggestedTransaction = transactionById.get(suggestion.transactionId);
+        const llmCorroborated =
+          suggestion.source === 'llm' && suggestedTransaction
+            ? llmCorroboration
+                .get(merchantKeyFor(suggestedTransaction))
+                ?.has(suggestion.accountId) === true
+            : undefined;
+
+        return shouldAutoApplySuggestion(
+          suggestion,
+          settings.categorization,
+          { llmCorroborated },
+        );
+      });
       const review = allSuggestions.filter(
         (suggestion) =>
           !autoApply.some(
@@ -594,7 +644,16 @@ export default function App() {
             ? `Applied ${autoApply.length} high-confidence suggestion(s).`
             : '',
           review.length ? `Review ${review.length} suggestion(s).` : '',
-          allSuggestions.length === 0 && uniqueBatchErrors.length === 0
+          llmResult.unansweredCount > 0
+            ? `${llmResult.unansweredCount} transaction(s) got no answer from Ollama after a retry.`
+            : '',
+          llmResult.cancelled
+            ? 'Cancelled; kept the suggestions collected so far.'
+            : '',
+          allSuggestions.length === 0 &&
+          uniqueBatchErrors.length === 0 &&
+          llmResult.unansweredCount === 0 &&
+          !llmResult.cancelled
             ? 'No suggestions found. Check learned rules or Ollama settings.'
             : '',
           uniqueBatchErrors.length > 0
@@ -611,8 +670,16 @@ export default function App() {
           : 'Unable to generate categorization suggestions.',
       );
     } finally {
+      if (categorizationAbortRef.current === abortController) {
+        categorizationAbortRef.current = null;
+      }
       setCategorizationBusy(false);
     }
+  };
+
+  const handleCancelSuggest = () => {
+    categorizationAbortRef.current?.abort();
+    setCategorizationStatus('Cancelling categorization…');
   };
 
   const handleApplySuggestion = (suggestion: CategorizationSuggestion) =>
@@ -625,12 +692,49 @@ export default function App() {
       applyCategorizationSuggestions(reviewSuggestions, true),
     );
 
+  const persistRuleOverride = async (
+    transactionId: string,
+    suggestion: CategorizationSuggestion,
+  ) => {
+    const transaction = transactions.find(
+      (candidate) => candidate.id === transactionId,
+    );
+    if (!transaction) {
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const nextRules = recordRuleOverride(
+      settings.categoryRules,
+      transaction,
+      suggestion.accountId,
+      now,
+      suggestion.ruleId,
+    );
+    if (nextRules === settings.categoryRules) {
+      return;
+    }
+
+    const nextSettings = {
+      ...settings,
+      categoryRules: nextRules,
+    };
+    setSettings(nextSettings);
+    await saveSettings(nextSettings);
+  };
+
   const handleRejectSuggestion = (transactionId: string) => {
+    const suggestion = categorizationSuggestions[transactionId];
     setCategorizationSuggestions((current) => {
       const next = { ...current };
       delete next[transactionId];
       return next;
     });
+    if (suggestion) {
+      void runTransactionAction('Unable to update the learned rule.', () =>
+        persistRuleOverride(transactionId, suggestion),
+      );
+    }
   };
 
   const applyTransferMatch = async (
@@ -919,6 +1023,7 @@ export default function App() {
                 busy={categorizationBusy}
                 status={categorizationStatus}
                 onSuggest={handleSuggestCategories}
+                onCancel={handleCancelSuggest}
                 onApplySuggestion={handleApplySuggestion}
                 onApplyAllSuggestions={handleApplyAllSuggestions}
                 onRejectSuggestion={handleRejectSuggestion}

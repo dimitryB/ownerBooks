@@ -626,6 +626,7 @@ export default function Settings({
                 <th>Amount sign</th>
                 <th>Source account</th>
                 <th>Uses</th>
+                <th>Overrides</th>
                 <th>Action</th>
               </tr>
             </thead>
@@ -702,6 +703,7 @@ export default function Settings({
                     </select>
                   </td>
                   <td>{rule.useCount}</td>
+                  <td>{rule.overrideCount}</td>
                   <td>
                     <button
                       type="button"

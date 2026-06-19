@@ -111,6 +111,7 @@ export interface CategoryRule {
   enabled: boolean;
   confidence: number;
   useCount: number;
+  overrideCount: number;
   createdFromTransactionId?: string;
   createdAt: string;
   updatedAt: string;

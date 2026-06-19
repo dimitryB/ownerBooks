@@ -12,6 +12,7 @@ interface CategorizationReviewProps {
   busy: boolean;
   status: string;
   onSuggest: () => Promise<void>;
+  onCancel: () => void;
   onApplySuggestion: (suggestion: CategorizationSuggestion) => Promise<void>;
   onApplyAllSuggestions: () => Promise<void>;
   onRejectSuggestion: (transactionId: string) => void;
@@ -24,6 +25,7 @@ export default function CategorizationReview({
   busy,
   status,
   onSuggest,
+  onCancel,
   onApplySuggestion,
   onApplyAllSuggestions,
   onRejectSuggestion,
@@ -60,13 +62,20 @@ export default function CategorizationReview({
             uncategorized rows when it is enabled in Settings.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void onSuggest()}
-          disabled={busy || uncategorizedCount === 0}
-        >
-          {busy ? 'Suggesting…' : `Suggest ${uncategorizedCount} uncategorized`}
-        </button>
+        <div className="inline-actions">
+          <button
+            type="button"
+            onClick={() => void onSuggest()}
+            disabled={busy || uncategorizedCount === 0}
+          >
+            {busy ? 'Suggesting…' : `Suggest ${uncategorizedCount} uncategorized`}
+          </button>
+          {busy && (
+            <button type="button" className="secondary" onClick={onCancel}>
+              Cancel
+            </button>
+          )}
+        </div>
       </div>
 
       {status && <p className="hint">{status}</p>}

@@ -6,7 +6,8 @@ import type {
   Transaction,
 } from '../domain/types';
 import {
-  amountSignFor,
+  merchantKeyFor,
+  normalizeCategoryPattern,
   suggestedRulePatternFor,
   transactionSearchText,
 } from '../domain/categorization';
@@ -29,6 +30,13 @@ interface RawSuggestion {
 export interface OllamaSuggestionResult {
   suggestions: CategorizationSuggestion[];
   batchErrors: string[];
+  unansweredCount: number;
+  cancelled: boolean;
+}
+
+export interface OllamaSuggestionOptions {
+  onProgress?: (completedBatches: number, totalBatches: number) => void;
+  signal?: AbortSignal;
 }
 
 // Generous per-batch ceiling: local models can be slow, but a hung server must
@@ -90,29 +98,12 @@ const chunk = <T>(items: T[], size: number): T[][] => {
   return chunks;
 };
 
-// A merchant tends to map to the same account every time, and real bank
-// exports repeat the same description dozens of times. Collapsing duplicates
-// to a single representative cuts tokens and latency and keeps suggestions
-// internally consistent (the same merchant can't land in two categories across
-// batches). Sign is part of the key because a refund and a purchase for the
-// same merchant can legitimately differ.
-const merchantKey = (transaction: Transaction) => {
-  const text = transactionSearchText(transaction);
-  // A row whose description and external fields all normalize to nothing must
-  // NOT share a key with every other empty row, or one model answer would be
-  // fanned out across unrelated transactions. Fall back to a per-id key; a real
-  // key always contains "|" and normalization strips ":", so it can't collide.
-  return text
-    ? `${text}|${amountSignFor(transaction.amount)}`
-    : `empty:${transaction.id}`;
-};
-
 export const groupByMerchant = (
   transactions: Transaction[],
 ): Map<string, Transaction[]> => {
   const groups = new Map<string, Transaction[]>();
   for (const transaction of transactions) {
-    const key = merchantKey(transaction);
+    const key = merchantKeyFor(transaction);
     const group = groups.get(key);
     if (group) {
       group.push(transaction);
@@ -145,7 +136,7 @@ export const selectExamples = (
   // entries win, keeping the most recent label for each merchant.
   const byMerchant = new Map<string, Transaction>();
   for (const transaction of categorized) {
-    byMerchant.set(merchantKey(transaction), transaction);
+    byMerchant.set(merchantKeyFor(transaction), transaction);
   }
   const uniqueExamples = [...byMerchant.values()];
 
@@ -253,6 +244,22 @@ export const promptMessagesFor = (
   ];
 };
 
+export const numCtxFor = (
+  messages: Array<{ content: string }>,
+  transactionCount: number,
+) => {
+  const promptChars = messages.reduce(
+    (total, message) => total + message.content.length,
+    0,
+  );
+  const estimatedTokens =
+    Math.ceil(promptChars / 3) + transactionCount * 80 + 512;
+  const rounded = Math.ceil(estimatedTokens / 1024) * 1024;
+
+  // 16384 keeps KV-cache memory bounded; lower batch size if a model still truncates.
+  return Math.min(16384, Math.max(4096, rounded));
+};
+
 // JSON-schema structured output. Constraining transactionId/accountId to the
 // exact ids in this batch stops the model from inventing accounts or echoing a
 // transaction that isn't here, at generation time rather than after the fact.
@@ -315,6 +322,18 @@ const normalizeOllamaSuggestions = (
       continue;
     }
 
+    const fallbackRulePattern = suggestedRulePatternFor(transaction);
+    const emittedRulePattern =
+      typeof raw.suggestedRulePattern === 'string'
+        ? normalizeCategoryPattern(raw.suggestedRulePattern)
+        : '';
+    const suggestedRulePattern =
+      emittedRulePattern.length >= 3 &&
+      emittedRulePattern.length <= 60 &&
+      transactionSearchText(transaction).includes(emittedRulePattern)
+        ? emittedRulePattern
+        : fallbackRulePattern;
+
     const suggestion: CategorizationSuggestion = {
       transactionId,
       accountId,
@@ -324,11 +343,7 @@ const normalizeOllamaSuggestions = (
         typeof raw.reason === 'string' && raw.reason.trim()
           ? raw.reason.trim().slice(0, 180)
           : 'Suggested by Ollama.',
-      suggestedRulePattern:
-        typeof raw.suggestedRulePattern === 'string' &&
-        raw.suggestedRulePattern.trim()
-          ? raw.suggestedRulePattern.trim().slice(0, 60)
-          : suggestedRulePatternFor(transaction),
+      suggestedRulePattern,
     };
 
     const existing = byTransaction.get(transactionId);
@@ -345,10 +360,16 @@ const fetchOllamaSuggestions = async (
   accounts: Account[],
   settings: CategorizationSettings,
   examples: Transaction[],
+  signal: AbortSignal,
 ): Promise<CategorizationSuggestion[]> => {
+  const messages = promptMessagesFor(
+    transactions,
+    accounts,
+    selectExamples(transactions, examples),
+  );
   const response = await fetch(`${cleanOllamaUrl(settings.ollamaUrl)}/api/chat`, {
     method: 'POST',
-    signal: AbortSignal.timeout(OLLAMA_REQUEST_TIMEOUT_MS),
+    signal,
     headers: {
       'Content-Type': 'application/json',
     },
@@ -358,12 +379,9 @@ const fetchOllamaSuggestions = async (
       format: responseFormatFor(transactions, accounts),
       options: {
         temperature: 0,
+        num_ctx: numCtxFor(messages, transactions.length),
       },
-      messages: promptMessagesFor(
-        transactions,
-        accounts,
-        selectExamples(transactions, examples),
-      ),
+      messages,
     }),
   });
 
@@ -379,6 +397,15 @@ const fetchOllamaSuggestions = async (
     accounts,
   );
 };
+
+const requestSignalFor = (signal?: AbortSignal) =>
+  signal
+    ? (
+        AbortSignal as typeof AbortSignal & {
+          any: (signals: AbortSignal[]) => AbortSignal;
+        }
+      ).any([AbortSignal.timeout(OLLAMA_REQUEST_TIMEOUT_MS), signal])
+    : AbortSignal.timeout(OLLAMA_REQUEST_TIMEOUT_MS);
 
 // Copy a representative's suggestion onto every transaction that shares its
 // merchant key, so a single model answer covers all the duplicates we folded
@@ -408,6 +435,7 @@ export const suggestCategoriesWithOllama = async (
   accounts: Account[],
   settings: CategorizationSettings,
   examples: Transaction[] = [],
+  options: OllamaSuggestionOptions = {},
 ): Promise<OllamaSuggestionResult> => {
   if (
     !settings.ollamaEnabled ||
@@ -415,7 +443,12 @@ export const suggestCategoriesWithOllama = async (
     !settings.ollamaModel.trim() ||
     transactions.length === 0
   ) {
-    return { suggestions: [], batchErrors: [] };
+    return {
+      suggestions: [],
+      batchErrors: [],
+      unansweredCount: 0,
+      cancelled: false,
+    };
   }
 
   // Drop examples whose account no longer exists in the chart (e.g. a deleted
@@ -444,21 +477,89 @@ export const suggestCategoriesWithOllama = async (
   // earlier batches; record the error and keep going.
   const suggestions: CategorizationSuggestion[] = [];
   const batchErrors: string[] = [];
-  for (const batch of chunk(representatives, settings.ollamaBatchSize)) {
+  const answeredRepresentativeIds = new Set<string>();
+  const omittedRepresentatives: Transaction[] = [];
+  let cancelled = false;
+  let completedBatches = 0;
+  let totalBatches = chunk(
+    representatives,
+    Math.max(1, settings.ollamaBatchSize),
+  ).length;
+
+  const runBatch = async (batch: Transaction[], trackOmissions: boolean) => {
+    if (options.signal?.aborted) {
+      cancelled = true;
+      return;
+    }
+
     try {
       const batchSuggestions = await fetchOllamaSuggestions(
         batch,
         accounts,
         settings,
         validExamples,
+        requestSignalFor(options.signal),
       );
+      const answeredInBatch = new Set(
+        batchSuggestions.map((suggestion) => suggestion.transactionId),
+      );
+      for (const suggestion of batchSuggestions) {
+        answeredRepresentativeIds.add(suggestion.transactionId);
+      }
+      if (trackOmissions) {
+        for (const transaction of batch) {
+          if (!answeredInBatch.has(transaction.id)) {
+            omittedRepresentatives.push(transaction);
+          }
+        }
+      }
       suggestions.push(
         ...fanOutToGroups(batchSuggestions, groups, representativeKeyById),
       );
     } catch (caught) {
-      batchErrors.push(ollamaErrorMessage(caught));
+      if (options.signal?.aborted) {
+        cancelled = true;
+      } else {
+        batchErrors.push(ollamaErrorMessage(caught));
+      }
+    } finally {
+      completedBatches += 1;
+      options.onProgress?.(completedBatches, totalBatches);
+    }
+  };
+
+  const primaryBatches = chunk(
+    representatives,
+    Math.max(1, settings.ollamaBatchSize),
+  );
+  for (const batch of primaryBatches) {
+    await runBatch(batch, true);
+    if (cancelled) {
+      break;
     }
   }
 
-  return { suggestions, batchErrors };
+  if (!cancelled && omittedRepresentatives.length > 0) {
+    const retryBatches = chunk(
+      omittedRepresentatives,
+      Math.max(1, Math.floor(settings.ollamaBatchSize / 2)),
+    );
+    totalBatches += retryBatches.length;
+
+    for (const batch of retryBatches) {
+      await runBatch(batch, false);
+      if (cancelled) {
+        break;
+      }
+    }
+  }
+
+  const unansweredCount = omittedRepresentatives
+    .filter((transaction) => !answeredRepresentativeIds.has(transaction.id))
+    .reduce((total, transaction) => {
+      const key = representativeKeyById.get(transaction.id);
+      return total + (key ? groups.get(key)?.length ?? 1 : 1);
+    }, 0);
+
+  return { suggestions, batchErrors, unansweredCount, cancelled };
 };

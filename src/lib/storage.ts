@@ -220,6 +220,7 @@ const normalizeCategoryRules = (
       enabled: optionalBoolean(rule.enabled) ?? true,
       confidence: normalizeConfidence(rule.confidence, 0.95),
       useCount: Math.max(0, Math.round(Number(rule.useCount) || 0)),
+      overrideCount: Math.max(0, Math.round(Number(rule.overrideCount) || 0)),
       createdFromTransactionId:
         optionalString(rule.createdFromTransactionId)?.trim() || undefined,
       createdAt: optionalString(rule.createdAt) || new Date().toISOString(),

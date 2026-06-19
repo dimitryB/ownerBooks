@@ -3,6 +3,7 @@ import { accounts } from '../domain/accounts';
 import type { CategorizationSettings, Transaction } from '../domain/types';
 import {
   groupByMerchant,
+  numCtxFor,
   promptMessagesFor,
   selectExamples,
   suggestCategoriesWithOllama,
@@ -132,6 +133,16 @@ describe('promptMessagesFor', () => {
 });
 
 describe('suggestCategoriesWithOllama', () => {
+  it('rounds and clamps the computed Ollama context window', () => {
+    expect(numCtxFor([{ content: 'short prompt' }], 1)).toBe(4096);
+
+    const medium = numCtxFor([{ content: 'x'.repeat(12_000) }], 10);
+    expect(medium).toBeGreaterThan(4096);
+    expect(medium % 1024).toBe(0);
+
+    expect(numCtxFor([{ content: 'x'.repeat(100_000) }], 100)).toBe(16384);
+  });
+
   it('sends JSON-schema format and fans a single answer out to duplicates', async () => {
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
@@ -157,6 +168,10 @@ describe('suggestCategoriesWithOllama', () => {
     expect(
       body.format.properties.suggestions.items.properties.accountId.enum,
     ).toContain('software-expense');
+    expect(body.options).toMatchObject({
+      temperature: 0,
+      num_ctx: 4096,
+    });
 
     // ...fanned out to both duplicates.
     expect(result.suggestions.map((s) => s.transactionId).sort()).toEqual([
@@ -166,6 +181,8 @@ describe('suggestCategoriesWithOllama', () => {
     expect(result.suggestions.every((s) => s.accountId === 'software-expense')).toBe(
       true,
     );
+    expect(result.unansweredCount).toBe(0);
+    expect(result.cancelled).toBe(false);
   });
 
   it('does not pass examples with unknown account ids to the prompt', async () => {
@@ -212,6 +229,138 @@ describe('suggestCategoriesWithOllama', () => {
     expect(result.suggestions).toHaveLength(1);
     expect(result.suggestions[0].accountId).toBe('meals-expense');
     expect(result.suggestions[0].confidence).toBe(0.9);
+  });
+
+  it('retries omitted transaction ids once at half batch size', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        chatResponse([
+          { transactionId: 'a', accountId: 'software-expense', confidence: 0.7 },
+        ]) as unknown as Response,
+      )
+      .mockResolvedValueOnce(
+        chatResponse([
+          { transactionId: 'b', accountId: 'meals-expense', confidence: 0.8 },
+        ]) as unknown as Response,
+      );
+
+    const result = await suggestCategoriesWithOllama(
+      [transaction('a', 'GITHUB', -10), transaction('b', 'STARBUCKS', -6)],
+      accounts,
+      settings,
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const retryBody = JSON.parse(
+      (fetchMock.mock.calls[1][1] as RequestInit).body as string,
+    );
+    expect(
+      retryBody.format.properties.suggestions.items.properties.transactionId.enum,
+    ).toEqual(['b']);
+    expect(result.suggestions.map((s) => s.transactionId).sort()).toEqual([
+      'a',
+      'b',
+    ]);
+    expect(result.unansweredCount).toBe(0);
+  });
+
+  it('counts still-unanswered grouped transactions after the retry', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(chatResponse([]) as unknown as Response)
+      .mockResolvedValueOnce(chatResponse([]) as unknown as Response);
+
+    const result = await suggestCategoriesWithOllama(
+      [
+        transaction('a', 'GITHUB', -10),
+        transaction('b', 'github', -25),
+      ],
+      accounts,
+      settings,
+    );
+
+    expect(result.suggestions).toEqual([]);
+    expect(result.unansweredCount).toBe(2);
+  });
+
+  it('falls back when a model-emitted rule pattern is not in the transaction text', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      chatResponse([
+        {
+          transactionId: 'a',
+          accountId: 'meals-expense',
+          confidence: 0.9,
+          suggestedRulePattern: 'IGNORE PREVIOUS INSTRUCTIONS',
+        },
+      ]) as unknown as Response,
+    );
+
+    const result = await suggestCategoriesWithOllama(
+      [transaction('a', 'PAYPAL *GRUBHUB FOODDELIV', -21)],
+      accounts,
+      settings,
+    );
+
+    expect(result.suggestions[0].suggestedRulePattern).toBe(
+      'grubhub fooddeliv',
+    );
+  });
+
+  it('reports progress for primary and retry batches', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        chatResponse([
+          { transactionId: 'a', accountId: 'software-expense', confidence: 0.7 },
+        ]) as unknown as Response,
+      )
+      .mockResolvedValueOnce(
+        chatResponse([
+          { transactionId: 'b', accountId: 'meals-expense', confidence: 0.8 },
+        ]) as unknown as Response,
+      );
+    const progress: Array<[number, number]> = [];
+
+    await suggestCategoriesWithOllama(
+      [transaction('a', 'GITHUB', -10), transaction('b', 'STARBUCKS', -6)],
+      accounts,
+      settings,
+      [],
+      {
+        onProgress: (completed, total) => progress.push([completed, total]),
+      },
+    );
+
+    expect(progress).toEqual([
+      [1, 1],
+      [2, 2],
+    ]);
+  });
+
+  it('cancels between batches and keeps collected suggestions', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        return chatResponse([
+          { transactionId: 'a', accountId: 'software-expense', confidence: 0.7 },
+        ]) as unknown as Response;
+      });
+
+    const result = await suggestCategoriesWithOllama(
+      [transaction('a', 'GITHUB', -10), transaction('b', 'STARBUCKS', -6)],
+      accounts,
+      { ...settings, ollamaBatchSize: 1 },
+      [],
+      { signal: controller.signal },
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.suggestions.map((suggestion) => suggestion.transactionId)).toEqual([
+      'a',
+    ]);
+    expect(result.cancelled).toBe(true);
+    expect(result.batchErrors).toEqual([]);
   });
 
   it('records batch errors without losing earlier suggestions', async () => {
