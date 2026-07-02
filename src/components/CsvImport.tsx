@@ -215,14 +215,29 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
       return;
     }
 
-    const text = await file.text();
-    const parsedFile = parseCsv(text);
-    setFilename(file.name);
-    setCsvText(text);
-    setMapping(detectColumns(parsedFile.headers));
-    setQuickBooksMapping(detectQuickBooksColumns(parsedFile.headers));
-    setAccountMappings({});
-    setSourceAccountMappings({});
+    setImportError('');
+    try {
+      const text = await file.text();
+      if (text.includes('\0')) {
+        throw new Error('The selected file does not appear to be a text CSV.');
+      }
+      const parsedFile = parseCsv(text);
+      setFilename(file.name);
+      setCsvText(text);
+      setMapping(detectColumns(parsedFile.headers));
+      setQuickBooksMapping(detectQuickBooksColumns(parsedFile.headers));
+      setAccountMappings({});
+      setSourceAccountMappings({});
+    } catch (caught) {
+      setFilename('');
+      setCsvText('');
+      setMapping({});
+      setQuickBooksMapping({});
+      setAccountMappings({});
+      setSourceAccountMappings({});
+      const detail = caught instanceof Error ? ` ${caught.message}` : '';
+      setImportError(`Unable to read ${file.name}.${detail}`);
+    }
   };
 
   const updateMapping = (key: keyof ColumnMapping, value: string) => {
@@ -355,6 +370,7 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
         import when automatic rule mode is enabled. Ollama suggestions can be run
         from the Transactions tab after import.
       </p>
+      {importError && <p className="warning">{importError}</p>}
 
       {parsed.headers.length > 0 && (
         <>
@@ -554,7 +570,6 @@ export default function CsvImport({ accounts, settings, onImport }: CsvImportPro
             </table>
           </div>
 
-          {importError && <p className="warning">{importError}</p>}
           <button
             type="button"
             onClick={() => void importRows()}

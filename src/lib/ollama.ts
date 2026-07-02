@@ -69,7 +69,11 @@ const extractJson = (content: string): unknown => {
     if (!match) {
       throw new Error('Ollama returned a response without valid JSON.');
     }
-    return JSON.parse(match[1]);
+    try {
+      return JSON.parse(match[1]);
+    } catch {
+      throw new Error('Ollama returned a response without valid JSON.');
+    }
   }
 };
 

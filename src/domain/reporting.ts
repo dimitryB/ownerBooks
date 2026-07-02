@@ -7,8 +7,7 @@ import type {
   Transaction,
 } from './types';
 import { defaultSourceAccountId, transferAccountId } from './accounts';
-
-const cents = (value: number) => Math.round(value * 100) / 100;
+import { roundToCents } from './money';
 
 // A fiscal year named `Y` runs from Y/startMonth/1 up to (Y+1)/startMonth/1.
 // When startMonth is 1 (the default), this matches the calendar year.
@@ -53,7 +52,7 @@ const rowsFor = (
     .map((account) => ({
       accountId: account.id,
       accountName: account.name,
-      amount: cents(
+      amount: roundToCents(
         transactions
           .filter(
             (transaction) =>
@@ -82,7 +81,7 @@ const sourceAccountRowsFor = (
     .map((account) => ({
       accountId: account.id,
       accountName: account.name,
-      amount: cents(
+      amount: roundToCents(
         transactions
           .filter(
             (transaction) =>
@@ -111,7 +110,7 @@ const isValidTransferMatch = (
 
   const [first, second] = group;
   return (
-    cents(first.amount + second.amount) === 0 &&
+    roundToCents(first.amount + second.amount) === 0 &&
     (first.sourceAccountId ?? defaultSourceAccountId) !==
       (second.sourceAccountId ?? defaultSourceAccountId)
   );
@@ -134,9 +133,9 @@ export const buildProfitAndLossReport = (
   const uncategorizedTransactions = selectedYearTransactions.filter(
     (transaction) => !transaction.accountId,
   );
-  const totalRevenue = cents(revenue.reduce((sum, row) => sum + row.amount, 0));
-  const totalExpenses = cents(expenses.reduce((sum, row) => sum + row.amount, 0));
-  const uncategorizedTotal = cents(
+  const totalRevenue = roundToCents(revenue.reduce((sum, row) => sum + row.amount, 0));
+  const totalExpenses = roundToCents(expenses.reduce((sum, row) => sum + row.amount, 0));
+  const uncategorizedTotal = roundToCents(
     uncategorizedTransactions.reduce((sum, transaction) => sum + transaction.amount, 0),
   );
 
@@ -146,7 +145,7 @@ export const buildProfitAndLossReport = (
     expenses,
     totalRevenue,
     totalExpenses,
-    netIncome: cents(totalRevenue - totalExpenses),
+    netIncome: roundToCents(totalRevenue - totalExpenses),
     uncategorizedTotal,
     uncategorizedCount: uncategorizedTransactions.length,
   };
@@ -172,7 +171,7 @@ const addOpeningBalances = (
       rowByAccount.set(account.id, {
         accountId: account.id,
         accountName: existing?.accountName ?? account.name,
-        amount: cents((existing?.amount ?? 0) + openingBalance),
+        amount: roundToCents((existing?.amount ?? 0) + openingBalance),
       });
     });
 
@@ -243,9 +242,11 @@ export const buildBalanceSheetReport = (
     });
   }
 
-  const totalAssets = cents(assets.reduce((sum, row) => sum + row.amount, 0));
-  const totalLiabilities = cents(liabilities.reduce((sum, row) => sum + row.amount, 0));
-  const totalEquity = cents(equity.reduce((sum, row) => sum + row.amount, 0));
+  const totalAssets = roundToCents(assets.reduce((sum, row) => sum + row.amount, 0));
+  const totalLiabilities = roundToCents(
+    liabilities.reduce((sum, row) => sum + row.amount, 0),
+  );
+  const totalEquity = roundToCents(equity.reduce((sum, row) => sum + row.amount, 0));
 
   return {
     year,
@@ -253,17 +254,17 @@ export const buildBalanceSheetReport = (
     liabilities,
     equity,
     currentYearNetIncome: profitAndLoss.netIncome,
-    uncategorizedTotal: cents(
+    uncategorizedTotal: roundToCents(
       uncategorizedTransactions.reduce((sum, transaction) => sum + transaction.amount, 0),
     ),
     uncategorizedCount: uncategorizedTransactions.length,
-    unmatchedTransferTotal: cents(
+    unmatchedTransferTotal: roundToCents(
       unmatchedTransfers.reduce((sum, transaction) => sum + transaction.amount, 0),
     ),
     unmatchedTransferCount: unmatchedTransfers.length,
     totalAssets,
     totalLiabilities,
     totalEquity,
-    balanceCheck: cents(totalAssets - totalLiabilities - totalEquity),
+    balanceCheck: roundToCents(totalAssets - totalLiabilities - totalEquity),
   };
 };

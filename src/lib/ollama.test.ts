@@ -381,4 +381,23 @@ describe('suggestCategoriesWithOllama', () => {
     expect(result.suggestions.map((s) => s.transactionId)).toEqual(['a']);
     expect(result.batchErrors).toHaveLength(1);
   });
+
+  it('reports a friendly error for malformed JSON inside a fenced block', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        message: { content: '```json\n{not valid json}\n```' },
+      }),
+    } as Response);
+
+    const result = await suggestCategoriesWithOllama(
+      [transaction('a', 'GITHUB', -10)],
+      accounts,
+      settings,
+    );
+
+    expect(result.batchErrors).toEqual([
+      'Ollama returned a response without valid JSON.',
+    ]);
+  });
 });

@@ -2,6 +2,7 @@ import {
   sourceAccountIdFor,
   transferAccountId,
 } from './accounts';
+import { toCents } from './money';
 import type { CategorizationSource, Transaction } from './types';
 
 export interface ImportedTransferMatchResult {
@@ -32,8 +33,6 @@ interface TransferMatchPairOptions {
   defaultCategorizationConfidence?: number;
   defaultCategorizationReason: string;
 }
-
-const cents = (value: number) => Math.round(value * 100);
 
 export const transferMatchIdFor = (firstId: string, secondId: string) =>
   `transfer-${[firstId, secondId].sort().join('-')}`;
@@ -67,7 +66,7 @@ const isTransferCounterpart = (
       existingTransaction.accountId === transferAccountId) &&
     sourceAccountIdFor(existingTransaction) !==
       sourceAccountIdFor(importedTransaction) &&
-    cents(existingTransaction.amount + importedTransaction.amount) === 0 &&
+    toCents(existingTransaction.amount + importedTransaction.amount) === 0 &&
     (sameDayOnly
       ? existingTransaction.date === importedTransaction.date
       : daysBetween(
