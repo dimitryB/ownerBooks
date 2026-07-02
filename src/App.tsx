@@ -30,12 +30,19 @@ import {
   transferMatchIdFor,
 } from './domain/transfers';
 import type { TransferMatchPrompt } from './domain/transfers';
+import { buildBulkCategorization } from './domain/bulkCategorization';
 import { suggestCategoriesWithOllama } from './lib/ollama';
+import {
+  applyManualEdit,
+  buildManualTransaction,
+  type ManualTransactionInput,
+} from './lib/manualTransactions';
 import {
   backupFilenameFor,
   backupSummary,
   createBackup,
   defaultSettings,
+  deleteTransaction,
   flushLedgerForSourceAccount,
   loadSettings,
   loadTransactions,
@@ -107,6 +114,8 @@ const isMissingCompanyName = (companyName: string) => {
 const promptDraftForCompanyName = (companyName: string) =>
   placeholderCompanyNames.has(companyName.trim()) ? '' : companyName.trim();
 
+class LedgerCommittedError extends Error {}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<Tab>('import');
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -121,6 +130,7 @@ export default function App() {
   const [importStatus, setImportStatus] = useState('');
   const [transferMatchStatus, setTransferMatchStatus] = useState('');
   const [transactionActionError, setTransactionActionError] = useState('');
+  const [transactionActionBusy, setTransactionActionBusy] = useState(false);
   const [pendingTransferMatches, setPendingTransferMatches] = useState<
     PendingTransferMatch[]
   >([]);
@@ -128,6 +138,8 @@ export default function App() {
   const [companyNamePromptError, setCompanyNamePromptError] = useState('');
   const [companyNamePromptBusy, setCompanyNamePromptBusy] = useState(false);
   const categorizationAbortRef = useRef<AbortController | null>(null);
+  const transactionsRef = useRef<Transaction[]>([]);
+  const transactionActionBusyRef = useRef(false);
   const chartAccounts = useMemo(() => buildAccounts(settings), [settings]);
   const accountById = useMemo(
     () => new Map(chartAccounts.map((account) => [account.id, account])),
@@ -160,6 +172,7 @@ export default function App() {
           loadTransactions(),
           loadSettings(),
         ]);
+        transactionsRef.current = savedTransactions;
         setTransactions(savedTransactions);
         setSettings(savedSettings);
         setCompanyNameDraft(promptDraftForCompanyName(savedSettings.companyName));
@@ -172,6 +185,10 @@ export default function App() {
 
     void load();
   }, []);
+
+  useEffect(() => {
+    transactionsRef.current = transactions;
+  }, [transactions]);
 
   useEffect(() => {
     setPendingTransferMatches((current) =>
@@ -207,16 +224,26 @@ export default function App() {
     setImportStatus(`${importedStatus}${skippedStatus}.${matchedStatus}`);
     setTransferMatchStatus('');
     setPendingTransferMatches([]);
-    setTransactions(await loadTransactions());
+    const savedTransactions = await loadTransactions();
+    transactionsRef.current = savedTransactions;
+    setTransactions(savedTransactions);
     setActiveTab('transactions');
     return importResult;
   };
 
   const mergeTransactionUpdates = (updates: Transaction[]) => {
     const updatesById = new Map(updates.map((transaction) => [transaction.id, transaction]));
-    setTransactions((current) =>
-      current.map((transaction) => updatesById.get(transaction.id) ?? transaction),
+    const existingIds = new Set(
+      transactionsRef.current.map((transaction) => transaction.id),
     );
+    const nextTransactions = [
+      ...transactionsRef.current.map(
+        (transaction) => updatesById.get(transaction.id) ?? transaction,
+      ),
+      ...updates.filter((transaction) => !existingIds.has(transaction.id)),
+    ].sort((first, second) => second.date.localeCompare(first.date));
+    transactionsRef.current = nextTransactions;
+    setTransactions(nextTransactions);
     setCategorizationSuggestions((current) => {
       const next = { ...current };
       updates.forEach((transaction) => {
@@ -224,6 +251,36 @@ export default function App() {
       });
       return next;
     });
+  };
+
+  const removeTransactionFromState = (
+    id: string,
+    relatedUpdates: Transaction[],
+  ) => {
+    const updatesById = new Map(
+      relatedUpdates.map((transaction) => [transaction.id, transaction]),
+    );
+    const nextTransactions = transactionsRef.current
+      .filter((transaction) => transaction.id !== id)
+      .map((transaction) => updatesById.get(transaction.id) ?? transaction);
+    transactionsRef.current = nextTransactions;
+    setTransactions(nextTransactions);
+    setCategorizationSuggestions((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    setPendingTransferMatches((current) =>
+      current
+        .filter((prompt) => prompt.transactionId !== id)
+        .map((prompt) => ({
+          ...prompt,
+          candidateIds: prompt.candidateIds.filter(
+            (candidateId) => candidateId !== id,
+          ),
+        }))
+        .filter((prompt) => prompt.candidateIds.length > 0),
+    );
   };
 
   const queueTransferMatchPrompts = (prompts: PendingTransferMatch[]) => {
@@ -306,7 +363,7 @@ export default function App() {
       return [];
     }
 
-    return transactions
+    return transactionsRef.current
       .filter(
         (transaction) =>
           transaction.id !== updatedTransactionId && !transaction.accountId,
@@ -347,15 +404,44 @@ export default function App() {
   const runTransactionAction = async (
     failureMessage: string,
     action: () => Promise<void>,
-  ) => {
+  ): Promise<boolean> => {
+    if (transactionActionBusyRef.current) {
+      return false;
+    }
+
+    transactionActionBusyRef.current = true;
+    setTransactionActionBusy(true);
     setTransactionActionError('');
     try {
       await action();
+      return true;
     } catch (caught) {
+      if (caught instanceof LedgerCommittedError) {
+        setTransactionActionError(caught.message);
+        return true;
+      }
       setTransactionActionError(
         caught instanceof Error ? `${failureMessage} ${caught.message}` : failureMessage,
       );
+      return false;
+    } finally {
+      transactionActionBusyRef.current = false;
+      setTransactionActionBusy(false);
     }
+  };
+
+  const persistSettingsAfterLedgerCommit = async (
+    nextSettings: CompanySettings,
+  ) => {
+    try {
+      await saveSettings(nextSettings);
+    } catch (caught) {
+      const detail = caught instanceof Error ? ` ${caught.message}` : '';
+      throw new LedgerCommittedError(
+        `Ledger changes were saved, but related settings could not be saved.${detail}`,
+      );
+    }
+    setSettings(nextSettings);
   };
 
   const applyAccountChange = async (
@@ -363,7 +449,8 @@ export default function App() {
     accountId: string | undefined,
   ) => {
     const now = new Date().toISOString();
-    const existing = transactions.find((transaction) => transaction.id === id);
+    const ledgerTransactions = transactionsRef.current;
+    const existing = ledgerTransactions.find((transaction) => transaction.id === id);
     if (!existing) {
       return;
     }
@@ -405,7 +492,7 @@ export default function App() {
 
     if (accountId !== transferAccountId) {
       const matched = existing?.transferMatchId
-        ? transactions.find(
+        ? ledgerTransactions.find(
             (transaction) =>
               transaction.id !== id &&
               transaction.transferMatchId === existing.transferMatchId,
@@ -424,12 +511,11 @@ export default function App() {
           ...similarRuleUpdates(accountId, id, nextSettings, now),
         ];
         await saveTransactions(updates);
-        if (nextSettings !== settings) {
-          setSettings(nextSettings);
-          await saveSettings(nextSettings);
-        }
         mergeTransactionUpdates(updates);
         setTransferMatchStatus('');
+        if (nextSettings !== settings) {
+          await persistSettingsAfterLedgerCommit(nextSettings);
+        }
         return;
       }
     }
@@ -440,20 +526,19 @@ export default function App() {
     ];
     const transferMatchResult =
       accountId === transferAccountId
-        ? matchCategorizedTransfers(baseUpdates, transactions, now)
+        ? matchCategorizedTransfers(baseUpdates, ledgerTransactions, now)
         : { updates: baseUpdates, matchedCount: 0, prompts: [] };
 
     await saveTransactions(transferMatchResult.updates);
-    if (nextSettings !== settings) {
-      setSettings(nextSettings);
-      await saveSettings(nextSettings);
-    }
     mergeTransactionUpdates(transferMatchResult.updates);
     queueTransferMatchPrompts(transferMatchResult.prompts);
     setTransferMatchFeedback(
       transferMatchResult.matchedCount,
       transferMatchResult.prompts,
     );
+    if (nextSettings !== settings) {
+      await persistSettingsAfterLedgerCommit(nextSettings);
+    }
   };
 
   const handleAccountChange = (id: string, accountId: string | undefined) =>
@@ -470,8 +555,9 @@ export default function App() {
     }
 
     const now = new Date().toISOString();
+    const ledgerTransactions = transactionsRef.current;
     const transactionById = new Map(
-      transactions.map((transaction) => [transaction.id, transaction]),
+      ledgerTransactions.map((transaction) => [transaction.id, transaction]),
     );
     let nextSettings = settings;
     const updates = suggestions
@@ -503,7 +589,7 @@ export default function App() {
     const updatedIds = new Set(updates.map((transaction) => transaction.id));
     const learnedRuleUpdates =
       learnAcceptedSuggestions && nextSettings.categorization.mode !== 'suggest-only'
-        ? transactions
+        ? ledgerTransactions
             .filter(
               (transaction) =>
                 !transaction.accountId && !updatedIds.has(transaction.id),
@@ -547,21 +633,20 @@ export default function App() {
 
     const transferMatchResult = matchCategorizedTransfers(
       allUpdates,
-      transactions,
+      ledgerTransactions,
       now,
     );
 
     await saveTransactions(transferMatchResult.updates);
-    if (nextSettings !== settings) {
-      setSettings(nextSettings);
-      await saveSettings(nextSettings);
-    }
     mergeTransactionUpdates(transferMatchResult.updates);
     queueTransferMatchPrompts(transferMatchResult.prompts);
     setTransferMatchFeedback(
       transferMatchResult.matchedCount,
       transferMatchResult.prompts,
     );
+    if (nextSettings !== settings) {
+      await persistSettingsAfterLedgerCommit(nextSettings);
+    }
   };
 
   const handleSuggestCategories = async () => {
@@ -571,7 +656,10 @@ export default function App() {
     setCategorizationStatus('');
 
     try {
-      const uncategorized = transactions.filter((transaction) => !transaction.accountId);
+      const startingTransactions = transactionsRef.current;
+      const uncategorized = startingTransactions.filter(
+        (transaction) => !transaction.accountId,
+      );
       const ruleSuggestions = suggestCategoriesFromRules(
         uncategorized,
         chartAccounts,
@@ -585,7 +673,7 @@ export default function App() {
       );
       // The user's own already-categorized transactions are the strongest
       // signal for a small local model; pass them as few-shot examples.
-      const categorizedExamples = transactions.filter(
+      const categorizedExamples = startingTransactions.filter(
         (transaction) => transaction.accountId,
       );
       const llmCorroboration =
@@ -606,7 +694,28 @@ export default function App() {
             ),
         },
       );
-      const allSuggestions = [...ruleSuggestions, ...llmResult.suggestions];
+      const currentTransactionById = new Map(
+        transactionsRef.current.map((transaction) => [
+          transaction.id,
+          transaction,
+        ]),
+      );
+      const allSuggestions = [...ruleSuggestions, ...llmResult.suggestions].filter(
+        (suggestion) => {
+          const startingTransaction = transactionById.get(
+            suggestion.transactionId,
+          );
+          const currentTransaction = currentTransactionById.get(
+            suggestion.transactionId,
+          );
+          return Boolean(
+            startingTransaction &&
+              currentTransaction &&
+              !currentTransaction.accountId &&
+              currentTransaction.updatedAt === startingTransaction.updatedAt,
+          );
+        },
+      );
       const autoApply = allSuggestions.filter((suggestion) => {
         const suggestedTransaction = transactionById.get(suggestion.transactionId);
         const llmCorroborated =
@@ -633,7 +742,12 @@ export default function App() {
       setCategorizationSuggestions((current) => {
         const next = { ...current };
         review.forEach((suggestion) => {
-          next[suggestion.transactionId] = suggestion;
+          const transaction = transactionsRef.current.find(
+            (candidate) => candidate.id === suggestion.transactionId,
+          );
+          if (transaction && !transaction.accountId) {
+            next[suggestion.transactionId] = suggestion;
+          }
         });
         return next;
       });
@@ -682,21 +796,25 @@ export default function App() {
     setCategorizationStatus('Cancelling categorization…');
   };
 
-  const handleApplySuggestion = (suggestion: CategorizationSuggestion) =>
-    runTransactionAction('Unable to apply the suggestion.', () =>
+  const handleApplySuggestion = (suggestion: CategorizationSuggestion) => {
+    setCategorizationStatus('');
+    return runTransactionAction('Unable to apply the suggestion.', () =>
       applyCategorizationSuggestions([suggestion], true),
     );
+  };
 
-  const handleApplyAllSuggestions = () =>
-    runTransactionAction('Unable to apply the suggestions.', () =>
+  const handleApplyAllSuggestions = () => {
+    setCategorizationStatus('');
+    return runTransactionAction('Unable to apply the suggestions.', () =>
       applyCategorizationSuggestions(reviewSuggestions, true),
     );
+  };
 
   const persistRuleOverride = async (
     transactionId: string,
     suggestion: CategorizationSuggestion,
   ) => {
-    const transaction = transactions.find(
+    const transaction = transactionsRef.current.find(
       (candidate) => candidate.id === transactionId,
     );
     if (!transaction) {
@@ -719,8 +837,8 @@ export default function App() {
       ...settings,
       categoryRules: nextRules,
     };
-    setSettings(nextSettings);
     await saveSettings(nextSettings);
+    setSettings(nextSettings);
   };
 
   const handleRejectSuggestion = (transactionId: string) => {
@@ -741,14 +859,15 @@ export default function App() {
     id: string,
     matchId: string | undefined,
   ) => {
-    const transaction = transactions.find((candidate) => candidate.id === id);
+    const ledgerTransactions = transactionsRef.current;
+    const transaction = ledgerTransactions.find((candidate) => candidate.id === id);
     if (!transaction) {
       return;
     }
 
     const now = new Date().toISOString();
     const existingMatch = transaction.transferMatchId
-      ? transactions.find(
+      ? ledgerTransactions.find(
           (candidate) =>
             candidate.id !== id &&
             candidate.transferMatchId === transaction.transferMatchId,
@@ -775,14 +894,14 @@ export default function App() {
       return;
     }
 
-    const match = transactions.find((candidate) => candidate.id === matchId);
+    const match = ledgerTransactions.find((candidate) => candidate.id === matchId);
     if (!match) {
       return;
     }
 
     const transferMatchId = transferMatchIdFor(id, matchId);
     const matchExistingMatch = match.transferMatchId
-      ? transactions.find(
+      ? ledgerTransactions.find(
           (candidate) =>
             candidate.id !== match.id &&
             candidate.id !== transaction.id &&
@@ -872,6 +991,184 @@ export default function App() {
     );
   };
 
+  const addManualTransaction = async (
+    input: ManualTransactionInput,
+    accountId: string | undefined,
+  ) => {
+    const now = new Date().toISOString();
+    const result = buildManualTransaction(input, now);
+    if (!result.transaction) {
+      throw new Error(result.error ?? 'The transaction is invalid.');
+    }
+
+    const transaction = accountId
+      ? categorizeTransaction(
+          result.transaction,
+          accountId,
+          'manual',
+          now,
+        )
+      : result.transaction;
+    const nextSettings = settingsWithLearnedRule(
+      settings,
+      transaction,
+      accountId,
+      now,
+    );
+    const baseUpdates = [
+      transaction,
+      ...similarRuleUpdates(accountId, transaction.id, nextSettings, now),
+    ];
+    const transferMatchResult =
+      accountId === transferAccountId
+        ? matchCategorizedTransfers(
+            baseUpdates,
+            transactionsRef.current,
+            now,
+          )
+        : { updates: baseUpdates, matchedCount: 0, prompts: [] };
+
+    await saveTransactions(transferMatchResult.updates);
+    mergeTransactionUpdates(transferMatchResult.updates);
+    queueTransferMatchPrompts(transferMatchResult.prompts);
+    setTransferMatchFeedback(
+      transferMatchResult.matchedCount,
+      transferMatchResult.prompts,
+    );
+    if (nextSettings !== settings) {
+      await persistSettingsAfterLedgerCommit(nextSettings);
+    }
+  };
+
+  const handleAddManualTransaction = (
+    input: ManualTransactionInput,
+    accountId: string | undefined,
+  ) =>
+    runTransactionAction('Unable to add the transaction.', () =>
+      addManualTransaction(input, accountId),
+    );
+
+  const editTransaction = async (
+    id: string,
+    changes: ManualTransactionInput,
+  ) => {
+    const ledgerTransactions = transactionsRef.current;
+    const transaction = ledgerTransactions.find(
+      (candidate) => candidate.id === id,
+    );
+    if (!transaction) {
+      return;
+    }
+
+    const result = applyManualEdit(
+      transaction,
+      changes,
+      ledgerTransactions,
+      new Date().toISOString(),
+    );
+    if (!result.updates) {
+      throw new Error(result.error ?? 'The transaction changes are invalid.');
+    }
+
+    await saveTransactions(result.updates);
+    mergeTransactionUpdates(result.updates);
+    if (
+      transaction.transferMatchId &&
+      result.updates.some(
+        (update) =>
+          update.id === transaction.id && !update.transferMatchId,
+      )
+    ) {
+      setTransferMatchStatus('Transfer match removed after the transaction changed.');
+    }
+  };
+
+  const handleEditTransaction = (
+    id: string,
+    changes: ManualTransactionInput,
+  ) =>
+    runTransactionAction('Unable to edit the transaction.', () =>
+      editTransaction(id, changes),
+    );
+
+  const removeTransaction = async (id: string) => {
+    const transaction = transactionsRef.current.find(
+      (candidate) => candidate.id === id,
+    );
+    if (!transaction) {
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const counterpart = transaction.transferMatchId
+      ? transactionsRef.current.find(
+          (candidate) =>
+            candidate.id !== transaction.id &&
+            candidate.transferMatchId === transaction.transferMatchId,
+        )
+      : undefined;
+    const relatedUpdates = counterpart
+      ? [{ ...counterpart, transferMatchId: undefined, updatedAt: now }]
+      : [];
+
+    await deleteTransaction(id, relatedUpdates);
+    removeTransactionFromState(id, relatedUpdates);
+    if (counterpart) {
+      setTransferMatchStatus('Transaction deleted and transfer match removed.');
+    }
+  };
+
+  const handleDeleteTransaction = (id: string) =>
+    runTransactionAction('Unable to delete the transaction.', () =>
+      removeTransaction(id),
+    );
+
+  const bulkCategorizeTransactions = async (
+    selectedIds: string[],
+    accountId: string | undefined,
+  ) => {
+    const now = new Date().toISOString();
+    const ledgerTransactions = transactionsRef.current;
+    const result = buildBulkCategorization(
+      ledgerTransactions,
+      selectedIds,
+      accountId,
+      settings,
+      chartAccounts,
+      now,
+    );
+    if (result.updates.length === 0) {
+      return;
+    }
+
+    const transferMatchResult =
+      accountId === transferAccountId
+        ? matchCategorizedTransfers(
+            result.updates,
+            ledgerTransactions,
+            now,
+          )
+        : { updates: result.updates, matchedCount: 0, prompts: [] };
+    await saveTransactions(transferMatchResult.updates);
+    mergeTransactionUpdates(transferMatchResult.updates);
+    queueTransferMatchPrompts(transferMatchResult.prompts);
+    setTransferMatchFeedback(
+      transferMatchResult.matchedCount,
+      transferMatchResult.prompts,
+    );
+    if (result.nextSettings !== settings) {
+      await persistSettingsAfterLedgerCommit(result.nextSettings);
+    }
+  };
+
+  const handleBulkAccountChange = (
+    selectedIds: string[],
+    accountId: string | undefined,
+  ) =>
+    runTransactionAction('Unable to categorize the selected transactions.', () =>
+      bulkCategorizeTransactions(selectedIds, accountId),
+    );
+
   const clearTransactionStatus = () => {
     setImportStatus('');
     setTransferMatchStatus('');
@@ -879,8 +1176,8 @@ export default function App() {
   };
 
   const handleSettingsSave = async (nextSettings: CompanySettings) => {
-    setSettings(nextSettings);
     await saveSettings(nextSettings);
+    setSettings(nextSettings);
   };
 
   const handleCompanyNameSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -925,6 +1222,7 @@ export default function App() {
     const remainingTransactionIds = new Set(
       remainingTransactions.map((transaction) => transaction.id),
     );
+    transactionsRef.current = remainingTransactions;
     setTransactions(remainingTransactions);
     setCategorizationSuggestions((current) =>
       Object.fromEntries(
@@ -950,6 +1248,7 @@ export default function App() {
       loadSettings(),
     ]);
 
+    transactionsRef.current = restoredTransactions;
     setTransactions(restoredTransactions);
     setSettings(restoredSettings);
     setCategorizationSuggestions({});
@@ -1078,7 +1377,10 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => void handleApplyPendingTransferMatch()}
-                      disabled={activeTransferMatchCandidates.length === 0}
+                      disabled={
+                        transactionActionBusy ||
+                        activeTransferMatchCandidates.length === 0
+                      }
                     >
                       Match selected
                     </button>
@@ -1096,8 +1398,13 @@ export default function App() {
                 accounts={chartAccounts}
                 settings={settings}
                 transactions={transactions}
+                busy={transactionActionBusy}
                 onAccountChange={handleAccountChange}
                 onTransferMatch={handleTransferMatch}
+                onAddTransaction={handleAddManualTransaction}
+                onEditTransaction={handleEditTransaction}
+                onDeleteTransaction={handleDeleteTransaction}
+                onBulkAccountChange={handleBulkAccountChange}
               />
             </>
           )}

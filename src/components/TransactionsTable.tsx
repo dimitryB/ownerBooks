@@ -1,31 +1,65 @@
-import { Fragment, useMemo, useState } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import {
   categorizationAccountsFor,
   defaultSourceAccountId,
+  sourceAccountsFor,
   transferAccountId,
 } from '../domain/accounts';
 import { fiscalYearOf } from '../domain/reporting';
 import type { Account, CompanySettings, Transaction } from '../domain/types';
 import { transferMatchCandidatesFor } from '../domain/transfers';
+import type { ManualTransactionInput } from '../lib/manualTransactions';
 
 interface TransactionsTableProps {
   accounts: Account[];
   settings: CompanySettings;
   transactions: Transaction[];
-  onAccountChange: (id: string, accountId: string | undefined) => Promise<void>;
-  onTransferMatch: (id: string, matchId: string | undefined) => Promise<void>;
+  busy: boolean;
+  onAccountChange: (id: string, accountId: string | undefined) => Promise<unknown>;
+  onTransferMatch: (id: string, matchId: string | undefined) => Promise<unknown>;
+  onAddTransaction: (
+    input: ManualTransactionInput,
+    accountId: string | undefined,
+  ) => Promise<boolean>;
+  onEditTransaction: (
+    id: string,
+    changes: ManualTransactionInput,
+  ) => Promise<boolean>;
+  onDeleteTransaction: (id: string) => Promise<boolean>;
+  onBulkAccountChange: (
+    ids: string[],
+    accountId: string | undefined,
+  ) => Promise<boolean>;
 }
 
 type StatusFilter = 'all' | 'categorized' | 'uncategorized' | 'unmatched-transfer';
 
-const ledgerColumnCount = 6;
+const ledgerColumnCount = 7;
+
+const today = () => {
+  const date = new Date();
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 10);
+};
 
 export default function TransactionsTable({
   accounts,
   settings,
   transactions,
+  busy,
   onAccountChange,
   onTransferMatch,
+  onAddTransaction,
+  onEditTransaction,
+  onDeleteTransaction,
+  onBulkAccountChange,
 }: TransactionsTableProps) {
   const [year, setYear] = useState('all');
   const [status, setStatus] = useState<StatusFilter>('all');
@@ -33,6 +67,19 @@ export default function TransactionsTable({
   const [expandedTransactionId, setExpandedTransactionId] = useState<
     string | undefined
   >();
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkAccountId, setBulkAccountId] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
+  const [addDraft, setAddDraft] = useState<ManualTransactionInput>({
+    date: today(),
+    description: '',
+    amount: '',
+    sourceAccountId: defaultSourceAccountId,
+  });
+  const [addAccountId, setAddAccountId] = useState('');
+  const [editingId, setEditingId] = useState<string>();
+  const [editDraft, setEditDraft] = useState<ManualTransactionInput>();
+  const selectAllRef = useRef<HTMLInputElement>(null);
   const accountById = useMemo(
     () => new Map(accounts.map((account) => [account.id, account])),
     [accounts],
@@ -41,6 +88,7 @@ export default function TransactionsTable({
     () => categorizationAccountsFor(accounts),
     [accounts],
   );
+  const sourceAccounts = useMemo(() => sourceAccountsFor(accounts), [accounts]);
 
   const years = useMemo(
     () =>
@@ -101,6 +149,38 @@ export default function TransactionsTable({
     });
   }, [transactions, year, status, search, settings.taxYearStartMonth]);
 
+  const filteredIds = useMemo(
+    () => filtered.map((transaction) => transaction.id),
+    [filtered],
+  );
+  const selectedFilteredCount = filteredIds.filter((id) =>
+    selectedIds.has(id),
+  ).length;
+  const allFilteredSelected =
+    filteredIds.length > 0 && selectedFilteredCount === filteredIds.length;
+
+  useEffect(() => {
+    const availableIds = new Set(
+      transactions.map((transaction) => transaction.id),
+    );
+    setSelectedIds((current) => {
+      const next = new Set(
+        [...current].filter((id) => availableIds.has(id)),
+      );
+      return next.size === current.size &&
+        [...next].every((id) => current.has(id))
+        ? current
+        : next;
+    });
+  }, [transactions]);
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate =
+        selectedFilteredCount > 0 && !allFilteredSelected;
+    }
+  }, [allFilteredSelected, selectedFilteredCount]);
+
   const sourceAccountName = (sourceAccountId: string | undefined) =>
     accountById.get(sourceAccountId ?? defaultSourceAccountId)?.name ?? 'Checking';
 
@@ -159,9 +239,186 @@ export default function TransactionsTable({
     setExpandedTransactionId((current) => (current === id ? undefined : id));
   };
 
+  const toggleSelected = (id: string) => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const toggleAllFiltered = () => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (allFilteredSelected) {
+        filteredIds.forEach((id) => next.delete(id));
+      } else {
+        filteredIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  };
+
+  const submitAdd = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (await onAddTransaction(addDraft, addAccountId || undefined)) {
+      setAddDraft({
+        date: today(),
+        description: '',
+        amount: '',
+        sourceAccountId: sourceAccounts[0]?.id ?? defaultSourceAccountId,
+      });
+      setAddAccountId('');
+      setAddOpen(false);
+    }
+  };
+
+  const beginEdit = (transaction: Transaction) => {
+    setEditingId(transaction.id);
+    setEditDraft({
+      date: transaction.date,
+      description: transaction.description,
+      amount: transaction.amount.toFixed(2),
+    });
+  };
+
+  const submitEdit = async (
+    event: FormEvent<HTMLFormElement>,
+    transaction: Transaction,
+  ) => {
+    event.preventDefault();
+    if (
+      editDraft &&
+      (await onEditTransaction(transaction.id, editDraft))
+    ) {
+      setEditingId(undefined);
+      setEditDraft(undefined);
+    }
+  };
+
+  const confirmDelete = async (transaction: Transaction) => {
+    if (
+      !window.confirm(
+        `Delete "${transaction.description}" for ${transaction.amount.toFixed(2)}?`,
+      )
+    ) {
+      return;
+    }
+    if (await onDeleteTransaction(transaction.id)) {
+      setExpandedTransactionId(undefined);
+      setEditingId(undefined);
+    }
+  };
+
+  const applyBulkCategory = async () => {
+    if (
+      await onBulkAccountChange(
+        Array.from(selectedIds),
+        bulkAccountId || undefined,
+      )
+    ) {
+      setSelectedIds(new Set());
+    }
+  };
+
   return (
     <section className="card">
-      <h2>Transactions</h2>
+      <div className="section-heading">
+        <h2>Transactions</h2>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => setAddOpen((current) => !current)}
+          disabled={busy}
+        >
+          {addOpen ? 'Cancel add' : 'Add transaction'}
+        </button>
+      </div>
+      {addOpen && (
+        <form className="transaction-form" onSubmit={(event) => void submitAdd(event)}>
+          <label className="field">
+            Date
+            <input
+              type="date"
+              required
+              value={addDraft.date}
+              onChange={(event) =>
+                setAddDraft((current) => ({
+                  ...current,
+                  date: event.target.value,
+                }))
+              }
+            />
+          </label>
+          <label className="field grow">
+            Description
+            <input
+              required
+              value={addDraft.description}
+              onChange={(event) =>
+                setAddDraft((current) => ({
+                  ...current,
+                  description: event.target.value,
+                }))
+              }
+            />
+          </label>
+          <label className="field">
+            Amount
+            <input
+              required
+              inputMode="decimal"
+              placeholder="-25.00"
+              value={addDraft.amount}
+              onChange={(event) =>
+                setAddDraft((current) => ({
+                  ...current,
+                  amount: event.target.value,
+                }))
+              }
+            />
+          </label>
+          <label className="field">
+            Source account
+            <select
+              value={addDraft.sourceAccountId}
+              onChange={(event) =>
+                setAddDraft((current) => ({
+                  ...current,
+                  sourceAccountId: event.target.value,
+                }))
+              }
+            >
+              {sourceAccounts.map((account) => (
+                <option value={account.id} key={account.id}>
+                  {account.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            Category
+            <select
+              value={addAccountId}
+              onChange={(event) => setAddAccountId(event.target.value)}
+            >
+              <option value="">Uncategorized</option>
+              {categorizationAccounts.map((account) => (
+                <option value={account.id} key={account.id}>
+                  {account.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="submit" disabled={busy}>
+            Add
+          </button>
+        </form>
+      )}
       <div className="filters">
         <label className="field">
           Tax year
@@ -195,10 +452,54 @@ export default function TransactionsTable({
           />
         </label>
       </div>
+      {selectedIds.size > 0 && (
+        <div className="bulk-actions">
+          <span>{selectedIds.size} selected</span>
+          <label className="field grow">
+            Apply category
+            <select
+              value={bulkAccountId}
+              onChange={(event) => setBulkAccountId(event.target.value)}
+            >
+              <option value="">Uncategorized</option>
+              {categorizationAccounts.map((account) => (
+                <option value={account.id} key={account.id}>
+                  {account.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            onClick={() => void applyBulkCategory()}
+            disabled={busy}
+          >
+            Apply
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => setSelectedIds(new Set())}
+            disabled={busy}
+          >
+            Clear
+          </button>
+        </div>
+      )}
       <div className="table-wrap">
         <table>
           <thead>
             <tr>
+              <th className="selection-column">
+                <input
+                  ref={selectAllRef}
+                  type="checkbox"
+                  aria-label="Select all filtered transactions"
+                  checked={allFilteredSelected}
+                  onChange={toggleAllFiltered}
+                  disabled={busy || filteredIds.length === 0}
+                />
+              </th>
               <th>Date</th>
               <th>Source account</th>
               <th>Description</th>
@@ -219,6 +520,15 @@ export default function TransactionsTable({
               return (
                 <Fragment key={transaction.id}>
                   <tr className={transactionRowClassName(transaction)}>
+                    <td className="selection-column">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${transaction.description}`}
+                        checked={selectedIds.has(transaction.id)}
+                        onChange={() => toggleSelected(transaction.id)}
+                        disabled={busy}
+                      />
+                    </td>
                     <td>{transaction.date}</td>
                     <td>{sourceAccountName(transaction.sourceAccountId)}</td>
                     <td>
@@ -249,6 +559,7 @@ export default function TransactionsTable({
                     <td>
                       <select
                         value={transaction.accountId ?? ''}
+                        disabled={busy}
                         onChange={(event) =>
                           void onAccountChange(
                             transaction.id,
@@ -275,6 +586,101 @@ export default function TransactionsTable({
                         id={`transaction-details-${transaction.id}`}
                       >
                         <div className="transaction-details">
+                          {editingId === transaction.id && editDraft ? (
+                            <form
+                              className="transaction-form"
+                              onSubmit={(event) =>
+                                void submitEdit(event, transaction)
+                              }
+                            >
+                              <label className="field">
+                                Date
+                                <input
+                                  type="date"
+                                  required
+                                  value={editDraft.date}
+                                  onChange={(event) =>
+                                    setEditDraft((current) =>
+                                      current
+                                        ? {
+                                            ...current,
+                                            date: event.target.value,
+                                          }
+                                        : current,
+                                    )
+                                  }
+                                />
+                              </label>
+                              <label className="field grow">
+                                Description
+                                <input
+                                  required
+                                  value={editDraft.description}
+                                  onChange={(event) =>
+                                    setEditDraft((current) =>
+                                      current
+                                        ? {
+                                            ...current,
+                                            description: event.target.value,
+                                          }
+                                        : current,
+                                    )
+                                  }
+                                />
+                              </label>
+                              <label className="field">
+                                Amount
+                                <input
+                                  required
+                                  inputMode="decimal"
+                                  value={editDraft.amount}
+                                  onChange={(event) =>
+                                    setEditDraft((current) =>
+                                      current
+                                        ? {
+                                            ...current,
+                                            amount: event.target.value,
+                                          }
+                                        : current,
+                                    )
+                                  }
+                                />
+                              </label>
+                              <button type="submit" disabled={busy}>
+                                Save changes
+                              </button>
+                              <button
+                                type="button"
+                                className="secondary"
+                                onClick={() => {
+                                  setEditingId(undefined);
+                                  setEditDraft(undefined);
+                                }}
+                                disabled={busy}
+                              >
+                                Cancel
+                              </button>
+                            </form>
+                          ) : (
+                            <div className="inline-actions transaction-edit-actions">
+                              <button
+                                type="button"
+                                className="secondary"
+                                onClick={() => beginEdit(transaction)}
+                                disabled={busy}
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                className="danger"
+                                onClick={() => void confirmDelete(transaction)}
+                                disabled={busy}
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          )}
                           <div>
                             <h3>Import Details</h3>
                             <dl className="detail-grid">
@@ -308,6 +714,14 @@ export default function TransactionsTable({
                               <div>
                                 <dt>Updated</dt>
                                 <dd>{transaction.updatedAt}</dd>
+                              </div>
+                              <div>
+                                <dt>Entry origin</dt>
+                                <dd>{transaction.origin ?? 'CSV import'}</dd>
+                              </div>
+                              <div>
+                                <dt>Content edited</dt>
+                                <dd>{transaction.contentEditedAt || '—'}</dd>
                               </div>
                             </dl>
                           </div>
@@ -373,6 +787,7 @@ export default function TransactionsTable({
                               Transfer match
                               <select
                                 value={counterpartId ?? ''}
+                                disabled={busy}
                                 onChange={(event) =>
                                   void onTransferMatch(
                                     transaction.id,

@@ -473,6 +473,49 @@ select option {
   margin: 1rem 0;
 }
 
+.transaction-form,
+.bulk-actions {
+  align-items: end;
+  background: rgb(255 255 255 / 2.5%);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 1rem 0;
+  padding: 1rem;
+}
+
+.transaction-form .field {
+  min-width: 150px;
+}
+
+.transaction-form .field.grow {
+  min-width: 240px;
+}
+
+.bulk-actions {
+  align-items: center;
+}
+
+.bulk-actions .field {
+  min-width: 220px;
+}
+
+.selection-column {
+  text-align: center;
+  width: 2.75rem;
+}
+
+.selection-column input {
+  accent-color: var(--accent);
+  min-height: auto;
+}
+
+.transaction-edit-actions {
+  justify-content: flex-end;
+}
+
 .actions-row,
 .inline-actions {
   display: flex;

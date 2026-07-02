@@ -210,6 +210,7 @@ export default function Settings({
   const [backupBusy, setBackupBusy] = useState<'export' | 'import'>();
   const [backupStatus, setBackupStatus] = useState('');
   const [backupError, setBackupError] = useState('');
+  const [settingsSaveError, setSettingsSaveError] = useState('');
   const ledgerCountsBySourceAccountId = useMemo(
     () =>
       transactions.reduce((counts, transaction) => {
@@ -231,7 +232,12 @@ export default function Settings({
     ledgerCountsBySourceAccountId.get(selectedLedgerSourceAccountId) ?? 0;
 
   const update = (next: CompanySettings) => {
-    void onSave(next);
+    setSettingsSaveError('');
+    void onSave(next).catch((caught) => {
+      setSettingsSaveError(
+        caught instanceof Error ? caught.message : 'Unable to save settings.',
+      );
+    });
   };
 
   const updateOpeningBalance = (accountId: string, value: number) => {
@@ -404,6 +410,7 @@ export default function Settings({
       <p className="hint">
         Export a full backup before clearing site data or switching devices.
       </p>
+      {settingsSaveError && <p className="warning">{settingsSaveError}</p>}
       <div className="settings-grid">
         <label className="field">
           Company name

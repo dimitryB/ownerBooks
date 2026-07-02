@@ -13,8 +13,8 @@ interface CategorizationReviewProps {
   status: string;
   onSuggest: () => Promise<void>;
   onCancel: () => void;
-  onApplySuggestion: (suggestion: CategorizationSuggestion) => Promise<void>;
-  onApplyAllSuggestions: () => Promise<void>;
+  onApplySuggestion: (suggestion: CategorizationSuggestion) => Promise<unknown>;
+  onApplyAllSuggestions: () => Promise<unknown>;
   onRejectSuggestion: (transactionId: string) => void;
 }
 
