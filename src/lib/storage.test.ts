@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import 'fake-indexeddb/auto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CategoryRule,
   CompanySettings,
@@ -10,11 +11,20 @@ import {
   BACKUP_VERSION,
   backupFilenameFor,
   backupSummary,
+  createBackup,
   defaultSettings,
+  deleteTransaction,
+  flushLedgerForSourceAccount,
   importBatchWithCounts,
+  loadDeletedTransactionIds,
+  loadTransactions,
   newTransactionsForImport,
   parseBackupJson,
+  restoreBackup,
+  saveImport,
+  saveTransactions,
 } from './storage';
+import { stableTransactionId } from './csv';
 
 const transaction = (id: string, accountId?: string): Transaction => ({
   id,
@@ -53,6 +63,16 @@ describe('newTransactionsForImport', () => {
       first,
       newTransaction,
     ]);
+  });
+
+  it('also skips transactions that have deletion tombstones', () => {
+    expect(
+      newTransactionsForImport(
+        [transaction('txn-deleted'), transaction('txn-new')],
+        [],
+        ['txn-deleted'],
+      ),
+    ).toEqual([transaction('txn-new')]);
   });
 });
 
@@ -124,6 +144,7 @@ describe('backup helpers', () => {
     settings,
     transactions: [transaction('txn-1', 'software-expense')],
     importBatches: [batch],
+    deletedTransactions: [],
   };
 
   it('parses a complete backup and summarizes its contents', () => {
@@ -209,6 +230,14 @@ describe('backup helpers', () => {
     expect(overrideCount).toBe(0);
   });
 
+  it('accepts legacy backups without deletion tombstones', () => {
+    const { deletedTransactions, ...legacyBackup } = backup;
+    const parsed = parseBackupJson(JSON.stringify(legacyBackup));
+
+    expect(parsed.deletedTransactions).toEqual([]);
+    expect(deletedTransactions).toEqual([]);
+  });
+
   it('floors and rounds restored category-rule override counts', () => {
     const parsed = parseBackupJson(
       JSON.stringify({
@@ -248,5 +277,142 @@ describe('backup helpers', () => {
         'not-a-date',
       ),
     ).toBe('acme-books-backup-2026-06-15.json');
+  });
+});
+
+const deleteTestDatabase = () =>
+  new Promise<void>((resolve, reject) => {
+    const request = indexedDB.deleteDatabase('local-scorp-books');
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error('Test database deletion was blocked.'));
+  });
+
+const importedTransaction = (): Transaction => {
+  const row = {
+    sourceRow: 2,
+    date: '2026-01-01',
+    description: 'Software',
+    amount: -20,
+    raw: {},
+  };
+  return {
+    ...transaction(
+      stableTransactionId('checking-cash-bank.csv', row),
+      'software-expense',
+    ),
+    ...row,
+  };
+};
+
+describe('IndexedDB transaction identity and tombstones', () => {
+  beforeEach(async () => {
+    await deleteTestDatabase();
+  });
+
+  afterEach(async () => {
+    await deleteTestDatabase();
+  });
+
+  it('opens and upgrades a version 1 database without disturbing its ledger', async () => {
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open('local-scorp-books', 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('transactions', { keyPath: 'id' });
+        request.result.createObjectStore('importBatches', { keyPath: 'id' });
+        request.result.createObjectStore('settings', { keyPath: 'id' });
+      };
+      request.onsuccess = () => {
+        const database = request.result;
+        const tx = database.transaction('transactions', 'readwrite');
+        tx.objectStore('transactions').put(importedTransaction());
+        tx.oncomplete = () => {
+          database.close();
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error);
+      };
+      request.onerror = () => reject(request.error);
+    });
+
+    expect(await loadTransactions()).toHaveLength(1);
+    expect(await loadDeletedTransactionIds()).toEqual([]);
+  });
+
+  it('prevents a deleted imported row from returning on re-import', async () => {
+    const saved = importedTransaction();
+    await saveTransactions([saved]);
+    await deleteTransaction(saved.id);
+
+    const result = await saveImport(
+      {
+        id: 'batch-2',
+        filename: 'bank.csv',
+        importedAt: '2026-02-01T00:00:00.000Z',
+        rowCount: 1,
+      },
+      [saved],
+    );
+
+    expect(result).toMatchObject({ importedCount: 0, skippedCount: 1 });
+    expect(await loadTransactions()).toEqual([]);
+    expect(await loadDeletedTransactionIds()).toEqual([saved.id]);
+  });
+
+  it('keeps an edited imported transaction id stable on load', async () => {
+    const original = importedTransaction();
+    const edited = {
+      ...original,
+      description: 'Edited software',
+      amount: -25,
+      contentEditedAt: '2026-02-01T00:00:00.000Z',
+    };
+    await saveTransactions([edited]);
+
+    expect((await loadTransactions())[0]).toMatchObject({
+      id: original.id,
+      description: 'Edited software',
+      amount: -25,
+    });
+  });
+
+  it('does not duplicate an edited row when its original CSV is re-imported', async () => {
+    const original = importedTransaction();
+    await saveTransactions([
+      {
+        ...original,
+        description: 'Edited software',
+        contentEditedAt: '2026-02-01T00:00:00.000Z',
+      },
+    ]);
+
+    const result = await saveImport(
+      {
+        id: 'batch-2',
+        filename: 'bank.csv',
+        importedAt: '2026-02-02T00:00:00.000Z',
+        rowCount: 1,
+      },
+      [original],
+    );
+    const saved = await loadTransactions();
+
+    expect(result).toMatchObject({ importedCount: 0, skippedCount: 1 });
+    expect(saved).toHaveLength(1);
+    expect(saved[0].description).toBe('Edited software');
+  });
+
+  it('round-trips tombstones in backups and clears them on account flush', async () => {
+    const saved = importedTransaction();
+    await saveTransactions([saved]);
+    await deleteTransaction(saved.id);
+    const backup = await createBackup('2026-03-01T00:00:00.000Z');
+
+    expect(backup.deletedTransactions).toHaveLength(1);
+    await restoreBackup(backup);
+    expect(await loadDeletedTransactionIds()).toEqual([saved.id]);
+
+    await flushLedgerForSourceAccount('checking-cash');
+    expect(await loadDeletedTransactionIds()).toEqual([]);
   });
 });

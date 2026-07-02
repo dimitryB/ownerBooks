@@ -19,7 +19,7 @@ import { matchImportedTransfers } from '../domain/transfers';
 import { stableTransactionId } from './csv';
 
 const DB_NAME = 'local-scorp-books';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const SETTINGS_KEY = 'company-settings';
 export const BACKUP_FORMAT = 'owner-books.backup' as const;
 const LEGACY_BACKUP_FORMAT = 'local-scorp-books.backup';
@@ -44,7 +44,17 @@ export const defaultSettings: CompanySettings = {
   categoryRules: [],
 };
 
-type StoreName = 'transactions' | 'importBatches' | 'settings';
+type StoreName =
+  | 'transactions'
+  | 'importBatches'
+  | 'settings'
+  | 'deletedTransactions';
+
+export interface DeletedTransaction {
+  id: string;
+  sourceAccountId: string;
+  deletedAt: string;
+}
 
 export interface SaveImportResult {
   importedCount: number;
@@ -59,6 +69,7 @@ export interface LocalBooksBackup {
   settings: CompanySettings;
   transactions: Transaction[];
   importBatches: ImportBatch[];
+  deletedTransactions: DeletedTransaction[];
 }
 
 export interface BackupSummary {
@@ -304,6 +315,9 @@ const normalizeTransactionForBackup = (
     categorizationReason:
       optionalString(value.categorizationReason)?.trim() || undefined,
     categoryRuleId: optionalString(value.categoryRuleId)?.trim() || undefined,
+    origin: value.origin === 'manual' ? 'manual' : undefined,
+    contentEditedAt:
+      optionalString(value.contentEditedAt)?.trim() || undefined,
     raw: normalizeStringRecord(value.raw),
     createdAt: optionalString(value.createdAt) || now,
     updatedAt: optionalString(value.updatedAt) || now,
@@ -334,6 +348,21 @@ const normalizeImportBatchForBackup = (
     importedCount: finiteNumber(value.importedCount),
     skippedCount: finiteNumber(value.skippedCount),
   };
+};
+
+const normalizeDeletedTransactionForBackup = (
+  value: unknown,
+): DeletedTransaction | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+
+  const id = requiredString(value, 'id');
+  const sourceAccountId = requiredString(value, 'sourceAccountId');
+  const deletedAt = requiredString(value, 'deletedAt');
+  return id && sourceAccountId && deletedAt
+    ? { id, sourceAccountId, deletedAt }
+    : undefined;
 };
 
 const normalizeBackupArray = <T>(
@@ -389,6 +418,14 @@ const normalizeBackup = (value: unknown): LocalBooksBackup => {
       'import batches',
       normalizeImportBatchForBackup,
     ),
+    deletedTransactions:
+      value.deletedTransactions === undefined
+        ? []
+        : normalizeBackupArray(
+            value.deletedTransactions,
+            'deleted transactions',
+            normalizeDeletedTransactionForBackup,
+          ),
   };
 };
 
@@ -443,6 +480,9 @@ const openDatabase = (): Promise<IDBDatabase> =>
       }
       if (!database.objectStoreNames.contains('settings')) {
         database.createObjectStore('settings', { keyPath: 'id' });
+      }
+      if (!database.objectStoreNames.contains('deletedTransactions')) {
+        database.createObjectStore('deletedTransactions', { keyPath: 'id' });
       }
     };
 
@@ -534,6 +574,9 @@ const migrateTransactionIds = async (
     );
   const stale = transactions.filter(
     (transaction) => {
+      if (transaction.origin === 'manual' || transaction.contentEditedAt) {
+        return false;
+      }
       const withSource = {
         ...transaction,
         sourceAccountId: transaction.sourceAccountId ?? defaultSourceAccountId,
@@ -609,8 +652,12 @@ export const loadImportBatches = async (): Promise<ImportBatch[]> => {
 export const newTransactionsForImport = (
   transactions: Transaction[],
   existingTransactionIds: Iterable<string>,
+  deletedTransactionIds: Iterable<string> = [],
 ): Transaction[] => {
-  const seenTransactionIds = new Set(existingTransactionIds);
+  const seenTransactionIds = new Set([
+    ...existingTransactionIds,
+    ...deletedTransactionIds,
+  ]);
 
   return transactions.filter((transaction) => {
     if (seenTransactionIds.has(transaction.id)) {
@@ -639,27 +686,40 @@ export const saveImport = async (
 
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(
-      ['importBatches', 'transactions'],
+      ['importBatches', 'transactions', 'deletedTransactions'],
       'readwrite',
     );
     const transactionStore = transaction.objectStore('transactions');
     const importBatchStore = transaction.objectStore('importBatches');
     const getTransactionsRequest = transactionStore.getAll();
+    const getDeletedTransactionIdsRequest = transaction
+      .objectStore('deletedTransactions')
+      .getAllKeys();
+    let existingTransactions: Transaction[] | undefined;
+    let deletedTransactionIds: IDBValidKey[] | undefined;
+    let importProcessed = false;
     let result: SaveImportResult = {
       importedCount: 0,
       skippedCount: transactions.length,
       matchedTransferCount: 0,
     };
 
-    getTransactionsRequest.onerror = () => reject(getTransactionsRequest.error);
-    getTransactionsRequest.onsuccess = () => {
-      const existingTransactions = getTransactionsRequest.result as Transaction[];
+    const processImport = () => {
+      if (
+        importProcessed ||
+        !existingTransactions ||
+        !deletedTransactionIds
+      ) {
+        return;
+      }
+      importProcessed = true;
       const existingTransactionIds = existingTransactions.map(
         (existingTransaction) => existingTransaction.id,
       );
       const newTransactions = newTransactionsForImport(
         transactions,
         existingTransactionIds,
+        deletedTransactionIds.map(String),
       );
       const transferMatches = matchImportedTransfers(
         newTransactions,
@@ -680,6 +740,18 @@ export const saveImport = async (
         transactionStore.add(newTransaction),
       );
     };
+
+    getTransactionsRequest.onerror = () => reject(getTransactionsRequest.error);
+    getTransactionsRequest.onsuccess = () => {
+      existingTransactions = getTransactionsRequest.result as Transaction[];
+      processImport();
+    };
+    getDeletedTransactionIdsRequest.onerror = () =>
+      reject(getDeletedTransactionIdsRequest.error);
+    getDeletedTransactionIdsRequest.onsuccess = () => {
+      deletedTransactionIds = getDeletedTransactionIdsRequest.result;
+      processImport();
+    };
     transaction.oncomplete = () => {
       database.close();
       resolve(result);
@@ -699,6 +771,55 @@ export const saveTransactions = async (
   });
 };
 
+export const loadDeletedTransactionIds = async (): Promise<string[]> => {
+  const ids = await storeRequest<IDBValidKey[]>(
+    'deletedTransactions',
+    'readonly',
+    (store) => store.getAllKeys(),
+  );
+  return ids.map(String);
+};
+
+export const deleteTransaction = async (
+  id: string,
+  relatedUpdates: Transaction[] = [],
+): Promise<void> => {
+  const database = await openDatabase();
+
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(
+      ['transactions', 'deletedTransactions'],
+      'readwrite',
+    );
+    const transactionStore = transaction.objectStore('transactions');
+    const deletedTransactionStore = transaction.objectStore('deletedTransactions');
+    const getRequest = transactionStore.get(id);
+
+    getRequest.onerror = () => reject(getRequest.error);
+    getRequest.onsuccess = () => {
+      const savedTransaction = getRequest.result as Transaction | undefined;
+      if (!savedTransaction) {
+        return;
+      }
+      deletedTransactionStore.put({
+        id,
+        sourceAccountId: sourceAccountIdFor(savedTransaction),
+        deletedAt: new Date().toISOString(),
+      } satisfies DeletedTransaction);
+      transactionStore.delete(id);
+      relatedUpdates.forEach((update) => transactionStore.put(update));
+    };
+    transaction.oncomplete = () => {
+      database.close();
+      resolve();
+    };
+    transaction.onerror = () => {
+      database.close();
+      reject(transaction.error);
+    };
+  });
+};
+
 export const flushLedgerForSourceAccount = async (
   sourceAccountId: string,
 ): Promise<number> => {
@@ -707,16 +828,25 @@ export const flushLedgerForSourceAccount = async (
 
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(
-      ['transactions', 'importBatches'],
+      ['transactions', 'importBatches', 'deletedTransactions'],
       'readwrite',
     );
     const transactionStore = transaction.objectStore('transactions');
     const importBatchStore = transaction.objectStore('importBatches');
     const getRequest = transactionStore.getAll();
+    const deletedTransactionStore = transaction.objectStore('deletedTransactions');
+    const getDeletedTransactionsRequest = deletedTransactionStore.getAll();
     const deletedTransferMatchIds = new Set<string>();
     let deletedCount = 0;
 
     getRequest.onerror = () => reject(getRequest.error);
+    getDeletedTransactionsRequest.onerror = () =>
+      reject(getDeletedTransactionsRequest.error);
+    getDeletedTransactionsRequest.onsuccess = () => {
+      (getDeletedTransactionsRequest.result as DeletedTransaction[])
+        .filter((deleted) => deleted.sourceAccountId === sourceAccountId)
+        .forEach((deleted) => deletedTransactionStore.delete(deleted.id));
+    };
     getRequest.onsuccess = () => {
       const savedTransactions = getRequest.result as Transaction[];
       const transactionsToDelete: Transaction[] = [];
@@ -797,24 +927,39 @@ export const saveSettings = async (settings: CompanySettings): Promise<void> => 
 
 export const createBackup = async (
   exportedAt = new Date().toISOString(),
-): Promise<LocalBooksBackup> => ({
-  format: BACKUP_FORMAT,
-  version: BACKUP_VERSION,
-  exportedAt,
-  settings: await loadSettings(),
-  transactions: await loadTransactions(),
-  importBatches: await loadImportBatches(),
-});
+): Promise<LocalBooksBackup> => {
+  const [settings, transactions, importBatches, deletedTransactions] =
+    await Promise.all([
+      loadSettings(),
+      loadTransactions(),
+      loadImportBatches(),
+      storeRequest<DeletedTransaction[]>(
+        'deletedTransactions',
+        'readonly',
+        (store) => store.getAll(),
+      ),
+    ]);
+  return {
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    exportedAt,
+    settings,
+    transactions,
+    importBatches,
+    deletedTransactions,
+  };
+};
 
 export const restoreBackup = async (
   backup: LocalBooksBackup,
 ): Promise<BackupSummary> => {
   await transactionRequest(
-    ['transactions', 'importBatches', 'settings'],
+    ['transactions', 'importBatches', 'settings', 'deletedTransactions'],
     (stores) => {
       stores.transactions.clear();
       stores.importBatches.clear();
       stores.settings.clear();
+      stores.deletedTransactions.clear();
       backup.transactions.forEach((transaction) =>
         stores.transactions.put(transaction),
       );
@@ -825,6 +970,9 @@ export const restoreBackup = async (
         id: SETTINGS_KEY,
         value: backup.settings,
       });
+      backup.deletedTransactions.forEach((deletedTransaction) =>
+        stores.deletedTransactions.put(deletedTransaction),
+      );
     },
   );
 

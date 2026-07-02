@@ -53,6 +53,8 @@ export interface Transaction {
   categorizationConfidence?: number;
   categorizationReason?: string;
   categoryRuleId?: string;
+  origin?: 'manual';
+  contentEditedAt?: string;
   raw: Record<string, string>;
   createdAt: string;
   updatedAt: string;
