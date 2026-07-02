@@ -15,7 +15,10 @@ Reports year clamping, tab navigation ARIA state, LLM omission retry and
 unanswered reporting, merchant-history corroboration before LLM auto-apply,
 Ollama progress and cancellation, learned-rule unlearning, processor-prefix
 stripping in learned patterns, Ollama `num_ctx` sizing, and model-emitted
-rule-pattern validation.
+rule-pattern validation, stale Ollama result overwrites, settings save-order
+desynchronization, CSV file-read errors, malformed Ollama JSON errors, transfer
+match action guards, manual transaction editing and deletion, permanent
+re-import tombstones, and bulk categorization.
 
 ## Performance
 
@@ -47,7 +50,6 @@ application for a novel merchant.
 ## Smaller items
 
 - Test gaps: the `src/lib/ollama.ts` pure helpers (grouping, example
-  selection, prompt/schema building, response normalization) now have
-  coverage, but `extractJson`'s fenced-/embedded-JSON fallbacks and the
-  `src/App.tsx` orchestration paths (for example, transfer-unlink on
-  recategorization) are still untested.
+  selection, prompt/schema building, response normalization, and malformed
+  fenced-JSON handling) now have coverage, but the `src/App.tsx` orchestration
+  paths are still not covered by component tests.
